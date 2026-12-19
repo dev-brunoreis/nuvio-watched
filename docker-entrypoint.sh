@@ -3,8 +3,11 @@ set -e
 
 HTML=/usr/share/nginx/html
 KEY="${TMDB_API_KEY:-${IMDB_API_KEY:-}}"
-BUILD=$(cat /etc/nuvio-build-id 2>/dev/null | tr -d '\n' || echo "dev")
-BUILD_SHORT=$(printf '%s' "$BUILD" | cut -c1-12)
+BUILD=$(cat /etc/nuvio-build-id 2>/dev/null | tr -d '\n' || echo "")
+case "$BUILD" in
+  ""|dev|unknown) BUILD_SHORT=$(date -u +%Y%m%d%H%M%S) ;;
+  *) BUILD_SHORT=$(printf '%s' "$BUILD" | cut -c1-12) ;;
+esac
 
 sed -i "s/__ASSET_V__/${BUILD_SHORT}/g" "$HTML/index.html"
 
