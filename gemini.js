@@ -1,3 +1,5 @@
+import { parseJsonObject } from "./llm-json.js";
+
 /** Modelos em ordem de preferência; o primeiro disponível na config vem antes. */
 const GEMINI_FALLBACK_MODELS = [
   "gemini-2.5-flash",
@@ -13,11 +15,15 @@ function primaryModelId() {
   return m || "gemini-3.8-flash";
 }
 
-function modelCandidates() {
+const GEMINI_FAST_MODELS = ["gemini-2.0-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-flash"];
+
+function modelCandidates(fastFirst = false) {
   const primary = primaryModelId();
   const seen = new Set();
   const out = [];
-  for (const id of [primary, ...GEMINI_FALLBACK_MODELS]) {
+  const tail = [primary, ...GEMINI_FALLBACK_MODELS];
+  const order = fastFirst ? [...GEMINI_FAST_MODELS, ...tail] : tail;
+  for (const id of order) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     out.push(id);
@@ -93,7 +99,7 @@ async function postWithProxyFallback(apiKey, modelId, body) {
 const MAX_RETRIES_PER_MODEL = 3;
 const RETRY_DELAYS_MS = [2000, 5000, 10000];
 
-export async function geminiGenerateJson(apiKey, userPrompt, systemPrompt, onRetry) {
+export async function geminiGenerateJson(apiKey, userPrompt, systemPrompt, onRetry, options = {}) {
   if (!apiKey) {
     throw new Error("Salve a chave da API Gemini em Ajustes.");
   }
@@ -107,7 +113,7 @@ export async function geminiGenerateJson(apiKey, userPrompt, systemPrompt, onRet
     },
   };
 
-  const models = modelCandidates();
+  const models = modelCandidates(!!options.fastFirst);
   let lastStatus = 0;
   let lastErr = null;
 
@@ -118,13 +124,7 @@ export async function geminiGenerateJson(apiKey, userPrompt, systemPrompt, onRet
         const data = await postWithProxyFallback(apiKey, modelId, body);
         const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
         if (!text) throw new Error("Gemini não devolveu sugestões. Tente de novo.");
-        try {
-          return JSON.parse(text);
-        } catch {
-          const m = text.match(/\{[\s\S]*\}/);
-          if (m) return JSON.parse(m[0]);
-          throw new Error("Resposta do Gemini em formato inválido.");
-        }
+        return parseJsonObject(text);
       } catch (err) {
         lastErr = err;
         const status = err.status || 0;
