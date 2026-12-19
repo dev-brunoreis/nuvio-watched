@@ -1,3 +1,5 @@
+import { geminiGenerateJson, sleep } from "./gemini.js";
+
 const TMDB = "https://api.themoviedb.org/3";
 const IMG_W342 = "https://image.tmdb.org/t/p/w342";
 const IMG_W500 = "https://image.tmdb.org/t/p/w500";
@@ -37,16 +39,21 @@ export const TV_GENRES = [
   { id: 37, name: "Faroeste" },
 ];
 
+function loadSelected() {
+  const raw = JSON.parse(localStorage.getItem("nuvio_selected") || "[]");
+  const keys = raw.filter((k) => typeof k === "string" && k.startsWith("tmdb:"));
+  if (keys.length !== raw.length) {
+    localStorage.setItem("nuvio_selected", JSON.stringify(keys));
+  }
+  return new Set(keys);
+}
+
 export const state = {
-  catalog: [],
-  watchedTitles: new Set(),
   /** Marcações persistem neste navegador/dispositivo (localStorage). */
-  selected: new Set(JSON.parse(localStorage.getItem("nuvio_selected") || "[]")),
-  filterType: "all",
-  search: "",
-  sort: "title",
+  selected: loadSelected(),
   tab: "explore",
   apiKey: localStorage.getItem("tmdb_api_key") || "",
+  geminiApiKey: localStorage.getItem("gemini_api_key") || "",
   browse: {
     type: "all",
     genre: "",
@@ -57,13 +64,10 @@ export const state = {
     totalPages: 1,
     loading: false,
     done: false,
-    hideWatched: false,
+    gen: 0,
   },
   suggestRanked: [],
-  suggestShown: 0,
   suggestLoading: false,
-  suggestDone: false,
-  taste: null,
   tasteOpts: {
     preferRecent: true,
     avoidBlockbuster: true,
@@ -73,20 +77,10 @@ export const state = {
 };
 
 const tmdbCache = new Map();
-const resolveCache = new Map();
-let posterObserver;
 const scrollSentinels = new Map();
-
-export function itemKey(item) {
-  return item.imdb_id || `t:${item.title}`;
-}
 
 export function tmdbRefKey(media, id) {
   return `tmdb:${media}:${id}`;
-}
-
-export function isWatchedTitle(title) {
-  return state.watchedTitles.has(normTitle(title));
 }
 
 export function normTitle(t) {
@@ -164,18 +158,30 @@ function saveSelected() {
 }
 
 export function applyRuntimeConfig() {
-  const k = globalThis.__NUVIO_CONFIG__?.tmdbApiKey;
-  if (!k) return;
-  state.apiKey = String(k).trim();
-  localStorage.setItem("tmdb_api_key", state.apiKey);
+  const cfg = globalThis.__NUVIO_CONFIG__ || {};
+  if (cfg.tmdbApiKey) {
+    state.apiKey = String(cfg.tmdbApiKey).trim();
+    localStorage.setItem("tmdb_api_key", state.apiKey);
+  }
+  if (cfg.geminiApiKey) {
+    state.geminiApiKey = String(cfg.geminiApiKey).trim();
+    localStorage.setItem("gemini_api_key", state.geminiApiKey);
+  }
 }
 
 export function applyKeyFromUrl() {
   const p = new URLSearchParams(location.search);
-  const k = p.get("key") || p.get("tmdb");
-  if (k) {
-    state.apiKey = k.trim();
+  const tmdb = p.get("key") || p.get("tmdb");
+  const gemini = p.get("gemini") || p.get("gkey");
+  if (tmdb) {
+    state.apiKey = tmdb.trim();
     localStorage.setItem("tmdb_api_key", state.apiKey);
+  }
+  if (gemini) {
+    state.geminiApiKey = gemini.trim();
+    localStorage.setItem("gemini_api_key", state.geminiApiKey);
+  }
+  if (tmdb || gemini) {
     history.replaceState({}, "", location.pathname + location.hash);
   }
 }
@@ -191,26 +197,6 @@ async function tmdbFetch(path) {
   const data = await res.json();
   tmdbCache.set(cacheKey, data);
   return data;
-}
-
-export async function resolveTmdb(item) {
-  const k = itemKey(item);
-  if (resolveCache.has(k)) return resolveCache.get(k);
-  if (!item.imdb_id) {
-    resolveCache.set(k, null);
-    return null;
-  }
-  const data = await tmdbFetch(`/find/${item.imdb_id}?external_source=imdb_id`);
-  let resolved = null;
-  if (item.type === "series") {
-    const tv = data.tv_results?.[0];
-    if (tv) resolved = { id: tv.id, media: "tv", poster_path: tv.poster_path, overview: tv.overview };
-  } else {
-    const m = data.movie_results?.[0];
-    if (m) resolved = { id: m.id, media: "movie", poster_path: m.poster_path, overview: m.overview };
-  }
-  resolveCache.set(k, resolved);
-  return resolved;
 }
 
 export function mediaYear(data, media) {
@@ -314,269 +300,134 @@ export function formatDetail(data, media) {
   };
 }
 
-export function filteredCatalog() {
-  const q = normTitle(state.search);
-  let items = state.catalog.filter((item) => {
-    if (state.filterType !== "all" && item.type !== state.filterType) return false;
-    if (q && !normTitle(item.title).includes(q)) return false;
-    return true;
-  });
-  items = [...items];
-  if (state.sort === "title") items.sort((a, b) => a.title.localeCompare(b.title, "pt-BR"));
-  else if (state.sort === "eps") items.sort((a, b) => (b.watched_episodes || 0) - (a.watched_episodes || 0));
-  return items;
-}
+/* ——— Sugestões (Gemini + TMDB para capas) ——— */
 
-/* ——— Recomendações ——— */
-
-async function fetchTitleProfile(media, id) {
-  const data = await tmdbFetch(`/${media}/${id}?append_to_response=keywords`);
-  const kw = data.keywords?.keywords || data.keywords?.results || [];
-  return {
-    genre_ids: (data.genres || []).map((g) => g.id),
-    keyword_ids: new Set(kw.map((k) => k.id)),
-    year: mediaYear(data, media),
-  };
-}
-
-function buildTaste(profiles) {
-  const genres = new Map();
-  const keywords = new Map();
-  for (const p of profiles) {
-    for (const g of p.genre_ids) genres.set(g, (genres.get(g) || 0) + 1);
-    for (const k of p.keyword_ids) keywords.set(k, (keywords.get(k) || 0) + 1);
-  }
-  const topGenres = [...genres.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([id]) => id);
-  return { genres, keywords, topGenres };
-}
-
-function genreAffinity(genreIds, taste) {
-  let sum = 0;
-  for (const g of genreIds || []) sum += taste.genres.get(g) || 0;
-  return sum;
-}
-
-function discoverGenreParam(taste) {
-  const ranked = [...taste.genres.entries()].sort((a, b) => b[1] - a[1]);
-  if (ranked.length >= 2 && ranked[1][1] >= ranked[0][1] - 1) return `${ranked[0][0]},${ranked[1][0]}`;
-  return ranked.slice(0, 2).map(([id]) => id).join("|");
-}
-
-async function discoverPage(media, taste, page) {
-  const genreParam = discoverGenreParam(taste);
-  if (!genreParam) return [];
-  const y = new Date().getFullYear();
-  const gte = state.tasteOpts.preferRecent ? `${y - 8}-01-01` : "1990-01-01";
-  const path =
-    media === "tv"
-      ? `/discover/tv?with_genres=${genreParam}&first_air_date.gte=${gte}&sort_by=vote_average.desc&vote_count.gte=80&without_genres=99&page=${page}`
-      : `/discover/movie?with_genres=${genreParam}&primary_release_date.gte=${gte}&sort_by=vote_average.desc&vote_count.gte=200&without_genres=99&page=${page}`;
-  const data = await tmdbFetch(path);
-  return (data.results || []).map((r) => ({ ...r, media, _w: 1.1 }));
-}
-
-async function fetchRelated(media, id) {
-  const rec = await tmdbFetch(`/${media}/${id}/recommendations`);
-  const sim = await tmdbFetch(`/${media}/${id}/similar`);
-  const out = [];
-  for (const r of rec.results || []) out.push({ ...r, media, _w: 2 });
-  for (const r of (sim.results || []).slice(0, 6)) out.push({ ...r, media, _w: 0.55 });
-  return out;
-}
-
-function scoreRaw(r, media, taste) {
-  const gAff = genreAffinity(r.genre_ids, taste);
-  if (gAff < 1) return null;
-  const year = mediaYear(r, media);
-  const now = new Date().getFullYear();
-  let score = r._w || 1;
-  score += gAff * 2.2;
-  if (state.tasteOpts.preferRecent) {
-    if (year >= now - 3) score += 2;
-    else if (year >= now - 8) score += 1.2;
-    else if (year > 0 && year < now - 15) score -= 1.5;
-  }
-  const pop = r.popularity || 0;
-  const votes = r.vote_count || 0;
-  if (state.tasteOpts.avoidBlockbuster && votes > 4000 && gAff < 2) score -= 3;
-  if (state.tasteOpts.avoidBlockbuster && pop > 120 && gAff < 2) score -= (pop - 120) / 60;
-  if ((r.vote_average || 0) >= 7) score += 0.4;
-  return { score, gAff, year };
-}
-
-function wantMedia() {
-  const { onlySeries, onlyMovies } = state.tasteOpts;
-  const types = [...state.selected].map((key) => {
-    if (key.startsWith("tmdb:tv:")) return "series";
-    if (key.startsWith("tmdb:movie:")) return "movie";
-    const item = state.catalog.find((i) => itemKey(i) === key);
-    return item?.type;
-  }).filter(Boolean);
-  const allSeries = types.length > 0 && types.every((t) => t === "series");
-  const allMovies = types.length > 0 && types.every((t) => t === "movie");
-  return {
-    tv: onlySeries || (!onlyMovies && (allSeries || !allMovies)),
-    movie: onlyMovies || (!onlySeries && (allMovies || !allSeries)),
-  };
-}
-
-async function resolveSelectedRefs(limit = 10) {
+function resolveSelectedRefs(limit = 12) {
   const resolved = [];
   for (const key of state.selected) {
     if (resolved.length >= limit) break;
-    if (key.startsWith("tmdb:")) {
-      const [, media, id] = key.split(":");
-      if (media && id) resolved.push({ media, id: Number(id) });
-      continue;
-    }
-    const item = state.catalog.find((i) => itemKey(i) === key);
-    if (!item?.imdb_id) continue;
-    const r = await resolveTmdb(item);
-    if (r) resolved.push({ media: r.media, id: r.id });
+    if (!key.startsWith("tmdb:")) continue;
+    const [, media, id] = key.split(":");
+    if (media && id) resolved.push({ media, id: Number(id) });
   }
   return resolved;
 }
 
-export async function buildSuggestionPool() {
-  const resolved = await resolveSelectedRefs(10);
-  if (!resolved.length) {
-    throw new Error("Marque pelo menos um título (na Explorar ou em Nuvio) para definir seu gosto.");
+async function fetchReferenceSummaries(refs) {
+  const out = [];
+  for (const r of refs) {
+    const data = await fetchDetailCore(r.media, r.id);
+    const genres = (data.genres || []).map((g) => g.name);
+    out.push({
+      title: data.title || data.name,
+      media: r.media,
+      year: mediaYear(data, r.media),
+      genres,
+      overview: (data.overview || "").slice(0, 280),
+    });
   }
-
-  const profiles = await Promise.all(resolved.map((r) => fetchTitleProfile(r.media, r.id)));
-  const taste = buildTaste(profiles);
-  state.taste = taste;
-
-  const scores = new Map();
-  const { tv, movie } = wantMedia();
-
-  const ingest = (list, mediaHint) => {
-    for (const r of list) {
-      const media = r.media_type || r.media || mediaHint;
-      if (tv && media !== "tv" && !movie) continue;
-      if (movie && media !== "movie" && !tv) continue;
-      if (state.tasteOpts.onlySeries && media !== "tv") continue;
-      if (state.tasteOpts.onlyMovies && media !== "movie") continue;
-
-      const title = normTitle(r.title || r.name);
-      if (state.watchedTitles.has(title)) continue;
-
-      const scored = scoreRaw(r, media, taste);
-      if (!scored) continue;
-
-      const id = `${media}:${r.id}`;
-      const vote = r.vote_average || 0;
-      const prev = scores.get(id);
-      if (prev) {
-        prev.score += scored.score;
-        prev.vote = Math.max(prev.vote, vote);
-        prev.gAff = Math.max(prev.gAff, scored.gAff);
-      } else {
-        scores.set(id, {
-          id: r.id,
-          media,
-          title: r.title || r.name,
-          overview: r.overview,
-          poster_path: r.poster_path,
-          genre_ids: r.genre_ids,
-          vote,
-          score: scored.score,
-          gAff: scored.gAff,
-          year: scored.year,
-          enriched: false,
-        });
-      }
-    }
-  };
-
-  for (const r of resolved) {
-    ingest(await fetchRelated(r.media, r.id));
-  }
-  if (tv) ingest(await discoverPage("tv", taste, 1), "tv");
-  if (movie) ingest(await discoverPage("movie", taste, 1), "movie");
-
-  state.suggestRanked = [...scores.values()].sort(
-    (a, b) => b.score - a.score || b.gAff - a.gAff || b.vote - a.vote,
-  );
-  state.suggestShown = 0;
-  state.suggestDone = false;
-  state.discoverPageTv = 1;
-  state.discoverPageMovie = 1;
+  return out;
 }
 
-export async function loadMoreSuggestions(onStatus) {
-  if (state.suggestLoading) return;
-  if (state.suggestShown >= state.suggestRanked.length && state.suggestDone) return;
+function tastePromptLines() {
+  const o = state.tasteOpts;
+  const lines = [];
+  if (o.preferRecent) lines.push("Priorize títulos dos últimos ~8 anos quando fizer sentido.");
+  else lines.push("Ano de lançamento pode variar livremente.");
+  if (o.avoidBlockbuster) lines.push("Evite só os blockbusters óbvios e genéricos; prefira achados e obras com personalidade.");
+  if (o.onlySeries) lines.push("Recomende APENAS séries de TV.");
+  else if (o.onlyMovies) lines.push("Recomende APENAS filmes.");
+  return lines.join("\n");
+}
+
+async function searchTmdbMatch(suggestion) {
+  const media = suggestion.media === "tv" ? "tv" : "movie";
+  const q = suggestion.title.trim();
+  if (!q) return null;
+  const endpoint = media === "tv" ? "/search/tv" : "/search/movie";
+  const data = await tmdbFetch(
+    `${endpoint}?query=${encodeURIComponent(q)}&include_adult=false&page=1`,
+  );
+  const results = data.results || [];
+  if (!results.length) return null;
+  const wantYear = suggestion.year ? Number(suggestion.year) : 0;
+  let best = results[0];
+  if (wantYear > 0) {
+    const close = results.find((r) => {
+      const y = mediaYear(r, media);
+      return y && Math.abs(y - wantYear) <= 1;
+    });
+    if (close) best = close;
+  }
+  return {
+    id: best.id,
+    media,
+    title: best.title || best.name,
+    poster_path: best.poster_path,
+    overview: best.overview || suggestion.reason || "",
+    vote: best.vote_average || 0,
+    year: mediaYear(best, media) || wantYear,
+    reason: suggestion.reason || "",
+    enriched: false,
+  };
+}
+
+export async function buildGeminiSuggestions(onStage) {
+  const refs = resolveSelectedRefs();
+  if (!refs.length) {
+    throw new Error("Marque pelo menos um título em Explorar (toque no card).");
+  }
+  if (!state.apiKey) throw new Error("Salve a API key do TMDB para buscar capas e detalhes.");
+  if (!state.geminiApiKey) throw new Error("Salve a chave da API Gemini para sugerir.");
 
   state.suggestLoading = true;
   try {
-    if (state.suggestShown >= state.suggestRanked.length && state.taste && !state.suggestDone) {
-      onStatus?.("Buscando mais títulos parecidos…");
-      const { tv, movie } = wantMedia();
-      const scores = new Map(state.suggestRanked.map((s) => [`${s.media}:${s.id}`, s]));
-      if (tv) {
-        state.discoverPageTv = (state.discoverPageTv || 1) + 1;
-        const more = await discoverPage("tv", state.taste, state.discoverPageTv);
-        if (!more.length) state.suggestDone = true;
-        for (const r of more) {
-          const media = "tv";
-          if (state.watchedTitles.has(normTitle(r.name))) continue;
-          const scored = scoreRaw(r, media, state.taste);
-          if (!scored) continue;
-          const id = `${media}:${r.id}`;
-          if (!scores.has(id)) {
-            scores.set(id, {
-              id: r.id, media, title: r.name, overview: r.overview, poster_path: r.poster_path,
-              genre_ids: r.genre_ids, vote: r.vote_average || 0, score: scored.score,
-              gAff: scored.gAff, year: scored.year, enriched: false,
-            });
-          }
-        }
-      }
-      if (movie && !state.suggestDone) {
-        state.discoverPageMovie = (state.discoverPageMovie || 1) + 1;
-        const more = await discoverPage("movie", state.taste, state.discoverPageMovie);
-        if (!more.length && state.discoverPageTv > 3) state.suggestDone = true;
-        for (const r of more) {
-          const media = "movie";
-          if (state.watchedTitles.has(normTitle(r.title))) continue;
-          const scored = scoreRaw(r, media, state.taste);
-          if (!scored) continue;
-          const id = `${media}:${r.id}`;
-          if (!scores.has(id)) {
-            scores.set(id, {
-              id: r.id, media, title: r.title, overview: r.overview, poster_path: r.poster_path,
-              genre_ids: r.genre_ids, vote: r.vote_average || 0, score: scored.score,
-              gAff: scored.gAff, year: scored.year, enriched: false,
-            });
-          }
-        }
-      }
-      state.suggestRanked = [...scores.values()].sort(
-        (a, b) => b.score - a.score || b.gAff - a.gAff || b.vote - a.vote,
-      );
+    onStage?.("Lendo suas referências…", 0);
+    const summaries = await fetchReferenceSummaries(refs);
+    await sleep(500);
+
+    onStage?.("Gemini está montando o mix ideal…", 1);
+    const refBlock = summaries
+      .map(
+        (s, i) =>
+          `${i + 1}. ${s.title} (${s.media === "tv" ? "série" : "filme"}${s.year ? `, ${s.year}` : ""}) — gêneros: ${s.genres.join(", ") || "—"}. ${s.overview}`,
+      )
+      .join("\n");
+
+    const system = `Você é curador de filmes e séries. Responda SOMENTE JSON válido no formato:
+{"suggestions":[{"title":"...","media":"movie"|"tv","year":2020,"reason":"1 frase em pt-BR"}]}
+Regras: 14 sugestões; títulos reais; não repetir referências; reasons curtas e específicas.`;
+
+    const user = `Preferências do usuário:
+${tastePromptLines()}
+
+Referências marcadas:
+${refBlock}
+
+Sugira títulos que combinem com esse gosto.`;
+
+    await sleep(350);
+    onStage?.("Consultando o Gemini…", 2);
+    const parsed = await geminiGenerateJson(state.geminiApiKey, user, system);
+    const list = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
+    if (!list.length) throw new Error("Gemini não sugeriu nada — marque outras referências.");
+
+    await sleep(450);
+    onStage?.("Buscando capas no TMDB…", 3);
+    const ranked = [];
+    for (let i = 0; i < list.length; i += 1) {
+      onStage?.(`Amarrando título ${i + 1} de ${list.length}…`, 3);
+      const hit = await searchTmdbMatch(list[i]);
+      if (hit) ranked.push(hit);
+      await sleep(120);
     }
 
-    const slice = state.suggestRanked.slice(state.suggestShown, state.suggestShown + PAGE_SIZE);
-    state.suggestShown += slice.length;
-    await Promise.all(
-      slice.map(async (entry) => {
-        if (entry.enriched) return;
-        const data = await fetchFullDetail(entry.media, entry.id);
-        const d = formatDetail(data, entry.media);
-        entry.overview = d.overview;
-        entry.poster_path = entry.poster_path || data.poster_path;
-        entry.genres = d.genres;
-        entry.rows = d.rows;
-        entry.cast = d.cast;
-        entry.trailers = d.trailers;
-        entry.backdrops = d.backdrops;
-        entry.tmdb_url = d.tmdb_url;
-        entry.imdb_url = d.imdb_url;
-        entry.enriched = true;
-      }),
-    );
-    return slice;
+    if (!ranked.length) {
+      throw new Error("Não achei os títulos no TMDB. Tente Sugerir de novo.");
+    }
+
+    state.suggestRanked = ranked;
+    return ranked;
   } finally {
     state.suggestLoading = false;
   }
@@ -595,41 +446,6 @@ export function clearAllSelections() {
   state.selected.clear();
   saveSelected();
   return true;
-}
-
-export function setupLazyPosters(root) {
-  if (posterObserver) posterObserver.disconnect();
-  posterObserver = new IntersectionObserver(
-    (entries) => {
-      for (const ent of entries) {
-        if (!ent.isIntersecting) continue;
-        const el = ent.target;
-        posterObserver.unobserve(el);
-        loadPosterForEl(el);
-      }
-    },
-    { rootMargin: "200px 0px" },
-  );
-  root.querySelectorAll("[data-poster-key]").forEach((el) => posterObserver.observe(el));
-}
-
-async function loadPosterForEl(el) {
-  const key = el.dataset.posterKey;
-  const item = state.catalog.find((i) => itemKey(i) === key);
-  if (!item?.imdb_id) return;
-  try {
-    const r = await resolveTmdb(item);
-    if (r?.poster_path) {
-      const img = document.createElement("img");
-      img.src = posterUrl(r.poster_path);
-      img.alt = "";
-      img.loading = "lazy";
-      el.replaceChildren(img);
-      el.classList.add("has-img");
-    }
-  } catch {
-    el.classList.add("poster-fail");
-  }
 }
 
 export function setupInfiniteScroll(sentinel, onLoad) {
@@ -652,20 +468,6 @@ export function sentinelInView(el) {
   return r.top <= window.innerHeight + 600;
 }
 
-export async function loadCatalog() {
-  const res = await fetch("watched-unique.json");
-  if (!res.ok) throw new Error("Não achei watched-unique.json");
-  const data = await res.json();
-  state.catalog = data.items || [];
-  state.watchedTitles = new Set(state.catalog.map((i) => normTitle(i.title)));
-}
-
-export function counts() {
-  const movies = state.catalog.filter((i) => i.type === "movie").length;
-  const series = state.catalog.filter((i) => i.type === "series").length;
-  return { movies, series, total: state.catalog.length };
-}
-
 function normalizeTmdbResult(r, media) {
   const title = r.title || r.name || "";
   return {
@@ -677,16 +479,17 @@ function normalizeTmdbResult(r, media) {
     vote: r.vote_average || 0,
     year: mediaYear(r, media),
     genre_ids: r.genre_ids || [],
-    watched: isWatchedTitle(title),
     refKey: tmdbRefKey(media, r.id),
   };
 }
 
 export function resetBrowse() {
+  state.browse.gen = (state.browse.gen || 0) + 1;
   state.browse.page = 0;
   state.browse.items = [];
   state.browse.done = false;
   state.browse.totalPages = 1;
+  state.browse.loading = false;
 }
 
 async function fetchBrowseRawPage(page) {
@@ -739,12 +542,15 @@ export async function fetchBrowsePage() {
   if (b.loading || b.done) return [];
   if (!state.apiKey) throw new Error("Salve a API key do TMDB para explorar o catálogo.");
 
+  const gen = b.gen;
   b.loading = true;
   try {
     const acc = [];
     for (let attempt = 0; attempt < 8 && acc.length < PAGE_SIZE; attempt += 1) {
+      if (gen !== state.browse.gen) return [];
       const page = b.page + 1;
       const { batch: raw, maxPages } = await fetchBrowseRawPage(page);
+      if (gen !== state.browse.gen) return [];
       b.page = page;
       b.totalPages = maxPages;
 
@@ -753,7 +559,6 @@ export async function fetchBrowsePage() {
       const seen = new Set(b.items.map((i) => i.refKey));
       const filtered = raw.filter((i) => {
         if (seen.has(i.refKey)) return false;
-        if (b.hideWatched && i.watched) return false;
         seen.add(i.refKey);
         return true;
       });
@@ -766,7 +571,7 @@ export async function fetchBrowsePage() {
     }
     return acc;
   } finally {
-    b.loading = false;
+    if (gen === state.browse.gen) b.loading = false;
   }
 }
 

@@ -3,6 +3,7 @@ set -e
 
 HTML=/usr/share/nginx/html
 KEY="${TMDB_API_KEY:-${IMDB_API_KEY:-}}"
+GEMINI_KEY="${GEMINI_API_KEY:-}"
 BUILD=$(cat /etc/nuvio-build-id 2>/dev/null | tr -d '\n' || echo "")
 case "$BUILD" in
   ""|dev|unknown) BUILD_SHORT=$(date -u +%Y%m%d%H%M%S) ;;
@@ -11,12 +12,20 @@ esac
 
 sed -i "s/__ASSET_V__/${BUILD_SHORT}/g" "$HTML/index.html"
 
+build_esc=$(printf '%s' "$BUILD_SHORT" | sed 's/\\/\\\\/g; s/"/\\"/g')
+parts=""
 if [ -n "$KEY" ]; then
   escaped=$(printf '%s' "$KEY" | sed 's/\\/\\\\/g; s/"/\\"/g')
-  build_esc=$(printf '%s' "$BUILD_SHORT" | sed 's/\\/\\\\/g; s/"/\\"/g')
-  printf 'window.__NUVIO_CONFIG__ = { tmdbApiKey: "%s", build: "%s" };\n' "$escaped" "$build_esc" >"$HTML/runtime-config.js"
+  parts="tmdbApiKey: \"${escaped}\""
+fi
+if [ -n "$GEMINI_KEY" ]; then
+  gesc=$(printf '%s' "$GEMINI_KEY" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  if [ -n "$parts" ]; then parts="${parts}, "; fi
+  parts="${parts}geminiApiKey: \"${gesc}\""
+fi
+if [ -n "$parts" ]; then
+  printf 'window.__NUVIO_CONFIG__ = { %s, build: "%s" };\n' "$parts" "$build_esc" >"$HTML/runtime-config.js"
 else
-  build_esc=$(printf '%s' "$BUILD_SHORT" | sed 's/\\/\\\\/g; s/"/\\"/g')
   printf 'window.__NUVIO_CONFIG__ = { build: "%s" };\n' "$build_esc" >"$HTML/runtime-config.js"
 fi
 
