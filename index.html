@@ -5,107 +5,166 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0a0c12" />
   <meta name="color-scheme" content="dark" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Nuvio — Filmes e séries</title>
   <link rel="stylesheet" href="styles.css" />
   <script src="runtime-config.js"></script>
 </head>
 <body>
-  <div class="app">
-    <header class="top">
-      <div class="top-inner">
-        <hr class="brand-mark" aria-hidden="true" />
-        <div class="brand">
-          <h1>Nuvio Watched</h1>
-          <p>Explore todo o catálogo TMDB, marque referências e peça sugestões.</p>
+  <div class="app-shell">
+    <header class="app-bar">
+      <div class="app-bar-row">
+        <div class="app-bar-brand">
+          <span class="app-logo" aria-hidden="true">N</span>
+          <div class="app-bar-titles">
+            <h1 class="app-bar-title">Nuvio</h1>
+            <p class="app-bar-sub" id="appBarSub">Explorar catálogo</p>
+          </div>
         </div>
+        <span class="sel-chip" id="selChip" hidden aria-live="polite">0</span>
+      </div>
+      <details class="settings-fold" id="settingsFold">
+        <summary class="settings-fold-summary">Chave API TMDB</summary>
         <div class="api-bar">
           <input type="password" id="apiKey" class="input" placeholder="TMDB API key" autocomplete="off" />
           <button type="button" class="btn ghost" id="btnSaveKey">Salvar</button>
         </div>
-        <p class="micro-hint">Chave grátis em themoviedb.org — ou abra <code id="keyHint">?key=…</code> uma vez no celular.</p>
-      </div>
+        <p class="micro-hint">Grátis em <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">themoviedb.org</a> — ou <code id="keyHint">?key=…</code> uma vez.</p>
+      </details>
     </header>
 
-    <nav class="view-tabs" id="viewTabs" aria-label="Seções">
-      <button type="button" class="view-tab is-active" data-tab="explore">Explorar</button>
-      <button type="button" class="view-tab" data-tab="watched">Já assisti</button>
-      <button type="button" class="view-tab" data-tab="suggest">Sugestões</button>
-    </nav>
+    <div class="app">
+      <main class="main">
+        <section id="viewExplore" class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">Explorar</h2>
+            <div class="layout-switch" role="group" aria-label="Modo de exibição">
+              <button type="button" class="layout-btn is-active" data-layout="grid">Grade</button>
+              <button type="button" class="layout-btn" data-layout="list">Lista</button>
+            </div>
+          </div>
+          <div class="toolbar card-surface">
+            <div class="filter-pills" id="browseTypePills">
+              <button type="button" class="filter-pill is-active" data-btype="all">Tudo</button>
+              <button type="button" class="filter-pill" data-btype="tv">Séries</button>
+              <button type="button" class="filter-pill" data-btype="movie">Filmes</button>
+            </div>
+            <div class="toolbar-row">
+              <input type="search" id="browseSearch" class="input search" placeholder="Buscar no TMDB…" enterkeyhint="search" />
+              <select id="browseGenre" class="input select" aria-label="Gênero">
+                <option value="">Todos os gêneros</option>
+              </select>
+              <select id="browseSort" class="input select" aria-label="Ordenar">
+                <option value="popularity.desc">Popularidade</option>
+                <option value="vote_average.desc">Melhor nota</option>
+                <option value="primary_release_date.desc">Filmes: mais novos</option>
+                <option value="first_air_date.desc">Séries: mais novas</option>
+              </select>
+            </div>
+            <label class="check inline"><input type="checkbox" id="hideWatched" /> Ocultar já assistidos (Nuvio)</label>
+          </div>
+          <p class="list-stats" id="exploreStats">Carregue a API key e role para baixo.</p>
+          <div class="media-grid" id="exploreGrid"></div>
+          <div id="exploreSentinel" class="sentinel" aria-hidden="true"></div>
+          <div class="taste-panel card-surface" id="tasteOpts">
+            <p class="taste-panel-title">Preferências das sugestões</p>
+            <label class="check"><input type="checkbox" name="preferRecent" checked /> Recentes (~8 anos)</label>
+            <label class="check"><input type="checkbox" name="avoidBlockbuster" checked /> Menos blockbuster genérico</label>
+            <label class="check"><input type="checkbox" name="onlySeries" /> Só séries nas sugestões</label>
+            <label class="check"><input type="checkbox" name="onlyMovies" /> Só filmes</label>
+          </div>
+        </section>
 
-    <main class="main">
-      <section id="viewExplore" class="panel">
-        <div class="toolbar">
-          <div class="filter-pills" id="browseTypePills">
-            <button type="button" class="filter-pill is-active" data-btype="all">Tudo</button>
-            <button type="button" class="filter-pill" data-btype="tv">Séries</button>
-            <button type="button" class="filter-pill" data-btype="movie">Filmes</button>
+        <section id="viewWatched" class="panel" hidden>
+          <div class="panel-head">
+            <h2 class="panel-title">Já assisti</h2>
+            <div class="layout-switch" role="group" aria-label="Modo de exibição">
+              <button type="button" class="layout-btn is-active" data-layout="grid">Grade</button>
+              <button type="button" class="layout-btn" data-layout="list">Lista</button>
+            </div>
           </div>
-          <div class="toolbar-row">
-            <input type="search" id="browseSearch" class="input search" placeholder="Buscar no TMDB…" enterkeyhint="search" />
-            <select id="browseGenre" class="input select" aria-label="Gênero">
-              <option value="">Todos os gêneros</option>
-            </select>
-            <select id="browseSort" class="input select" aria-label="Ordenar">
-              <option value="popularity.desc">Popularidade</option>
-              <option value="vote_average.desc">Melhor nota</option>
-              <option value="primary_release_date.desc">Filmes: mais novos</option>
-              <option value="first_air_date.desc">Séries: mais novas</option>
-            </select>
+          <div class="toolbar card-surface">
+            <div class="filter-pills" id="filterPills">
+              <button type="button" class="filter-pill is-active" data-filter="all">Todos</button>
+              <button type="button" class="filter-pill" data-filter="series">Séries</button>
+              <button type="button" class="filter-pill" data-filter="movie">Filmes</button>
+            </div>
+            <div class="toolbar-row">
+              <input type="search" id="searchInput" class="input search" placeholder="Buscar na sua lista…" enterkeyhint="search" />
+              <select id="sortSelect" class="input select" aria-label="Ordenar">
+                <option value="title">A → Z</option>
+                <option value="eps">Mais episódios</option>
+              </select>
+            </div>
           </div>
-          <label class="check inline"><input type="checkbox" id="hideWatched" /> Ocultar já assistidos (Nuvio)</label>
+          <p class="list-stats" id="listStats">Carregando…</p>
+          <div class="media-grid" id="mediaGrid"></div>
+          <div id="gridSentinel" class="sentinel" aria-hidden="true"></div>
+        </section>
+
+        <section id="viewSuggest" class="panel" hidden>
+          <div class="panel-head">
+            <h2 class="panel-title">Sugestões</h2>
+          </div>
+          <p class="status-line" id="statusLine">Marque referências em Explorar e toque em Sugerir.</p>
+          <div class="sug-list" id="sugList"></div>
+          <div id="sugSentinel" class="sentinel" aria-hidden="true"></div>
+        </section>
+      </main>
+
+      <footer class="dock">
+        <div class="dock-sel card-surface" id="dockSel" hidden>
+          <div class="dock-sel-text">
+            <span class="sel-badge" id="selBadge"></span>
+            <span class="dock-sel-hint">para sugestões personalizadas</span>
+          </div>
+          <button type="button" class="btn btn-danger-soft" id="btnClearSel">Limpar</button>
         </div>
-        <p class="list-stats" id="exploreStats">Carregue a API key e role para baixo.</p>
-        <div class="media-grid" id="exploreGrid"></div>
-        <div id="exploreSentinel" class="sentinel" aria-hidden="true"></div>
-        <div class="taste-panel" id="tasteOpts">
-          <label class="check"><input type="checkbox" name="preferRecent" checked /> Recentes (~8 anos)</label>
-          <label class="check"><input type="checkbox" name="avoidBlockbuster" checked /> Menos blockbuster genérico</label>
-          <label class="check"><input type="checkbox" name="onlySeries" /> Só séries nas sugestões</label>
-          <label class="check"><input type="checkbox" name="onlyMovies" /> Só filmes</label>
-        </div>
-      </section>
-
-      <section id="viewWatched" class="panel" hidden>
-        <div class="toolbar">
-          <div class="filter-pills" id="filterPills">
-            <button type="button" class="filter-pill is-active" data-filter="all">Todos</button>
-            <button type="button" class="filter-pill" data-filter="series">Séries</button>
-            <button type="button" class="filter-pill" data-filter="movie">Filmes</button>
-          </div>
-          <div class="toolbar-row">
-            <input type="search" id="searchInput" class="input search" placeholder="Buscar na sua lista…" enterkeyhint="search" />
-            <select id="sortSelect" class="input select" aria-label="Ordenar">
-              <option value="title">A → Z</option>
-              <option value="eps">Mais episódios</option>
-            </select>
-          </div>
-        </div>
-        <p class="list-stats" id="listStats">Carregando…</p>
-        <div class="media-grid" id="mediaGrid"></div>
-        <div id="gridSentinel" class="sentinel" aria-hidden="true"></div>
-      </section>
-
-      <section id="viewSuggest" class="panel" hidden>
-        <p class="status-line" id="statusLine">Marque referências na Explorar e toque em sugerir.</p>
-        <div class="sug-list" id="sugList"></div>
-        <div id="sugSentinel" class="sentinel" aria-hidden="true"></div>
-      </section>
-    </main>
-
-    <footer class="dock">
-      <div class="dock-meta">
-        <span class="sel-badge" id="selBadge" hidden></span>
-        <span class="dock-hint">Marcações ficam só neste celular/PC (armazenamento local).</span>
-      </div>
-      <button type="button" class="btn primary" id="btnSuggest">Sugerir o que assistir</button>
-    </footer>
+        <p class="dock-hint" id="dockHint">Toque nos cards para marcar referências.</p>
+        <nav class="view-tabs dock-tabs" id="viewTabs" aria-label="Seções">
+          <button type="button" class="view-tab is-active" data-tab="explore">
+            <span class="view-tab-icon" aria-hidden="true">▦</span>
+            <span class="view-tab-label">Explorar</span>
+          </button>
+          <button type="button" class="view-tab" data-tab="watched">
+            <span class="view-tab-icon" aria-hidden="true">✓</span>
+            <span class="view-tab-label">Assistidos</span>
+          </button>
+          <button type="button" class="view-tab" data-tab="suggest">
+            <span class="view-tab-icon" aria-hidden="true">✦</span>
+            <span class="view-tab-label">Sugestões</span>
+          </button>
+        </nav>
+        <button type="button" class="btn primary dock-cta" id="btnSuggest">Sugerir o que assistir</button>
+      </footer>
+    </div>
   </div>
 
   <div id="sheetBackdrop" class="sheet-backdrop" hidden aria-hidden="true"></div>
   <aside id="detailSheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
-    <button type="button" class="sheet-close" id="sheetClose" aria-label="Fechar">×</button>
+    <header class="sheet-head">
+      <span class="sheet-grab" aria-hidden="true"></span>
+      <button type="button" class="sheet-back" id="sheetBack">
+        <span class="sheet-back-icon" aria-hidden="true">←</span>
+        Voltar
+      </button>
+      <button type="button" class="sheet-close" id="sheetClose" aria-label="Fechar painel">×</button>
+    </header>
     <div class="sheet-scroll" id="sheetBody"></div>
   </aside>
+
+  <div class="confirm" id="confirmModal" hidden>
+    <div class="confirm-backdrop" id="confirmBackdrop"></div>
+    <div class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmDesc">
+      <h2 class="confirm-title" id="confirmTitle">Limpar referências?</h2>
+      <p class="confirm-desc" id="confirmDesc">Todas as marcações neste dispositivo serão removidas.</p>
+      <div class="confirm-actions">
+        <button type="button" class="btn ghost" id="confirmCancel">Cancelar</button>
+        <button type="button" class="btn btn-danger" id="confirmOk">Limpar tudo</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="main.js"></script>
 </body>

@@ -9,6 +9,7 @@ import {
   profileUrl,
   filteredCatalog,
   toggleSelected,
+  clearAllSelections,
   resolveTmdb,
   fetchFullDetail,
   formatDetail,
@@ -31,6 +32,56 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let libRendered = 0;
 let libFiltered = [];
 let exploreBooted = false;
+const LAYOUT_KEY = "nuvio_card_layout";
+let cardLayout = localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "grid";
+let sheetHistoryPushed = false;
+
+function hashForTab(tab) {
+  if (tab === "watched") return "#assistidos";
+  if (tab === "suggest") return "#sugestoes";
+  return "";
+}
+
+function tabFromHash() {
+  const h = (location.hash || "").replace(/^#/, "").toLowerCase();
+  if (h === "assistidos") return "watched";
+  if (h === "sugestoes") return "suggest";
+  if (h === "detalhe") return state.tab;
+  return "explore";
+}
+
+function syncTabHash(tab, replace = true) {
+  const url = location.pathname + location.search + hashForTab(tab);
+  const st = { ...(history.state || {}), nuvioTab: tab };
+  if (replace) history.replaceState(st, "", url);
+  else history.pushState(st, "", url);
+}
+
+const TAB_SUB = {
+  explore: "Explorar catálogo TMDB",
+  watched: "Sua lista do Nuvio",
+  suggest: "Baseado nas suas referências",
+};
+
+function updateDockChrome(tab) {
+  const onWatched = tab === "watched";
+  els.btnSuggest.hidden = onWatched;
+  if (els.appBarSub) els.appBarSub.textContent = TAB_SUB[tab] || TAB_SUB.explore;
+  if (els.dockHint) {
+    if (onWatched) els.dockHint.hidden = true;
+    else {
+      els.dockHint.hidden = state.selected.size > 0 && tab !== "suggest";
+      if (tab === "explore") {
+        els.dockHint.textContent = state.selected.size
+          ? "Abra Sugestões ou toque em Sugerir abaixo."
+          : "Toque nos cards para marcar referências de gosto.";
+      } else if (tab === "suggest") {
+        els.dockHint.textContent = "Toque numa linha para sinopse, elenco e trailers.";
+        els.dockHint.hidden = false;
+      }
+    }
+  }
+}
 
 const els = {
   tabs: $("#viewTabs"),
@@ -54,40 +105,137 @@ const els = {
   filterPills: $("#filterPills"),
   stats: $("#listStats"),
   selBadge: $("#selBadge"),
+  selChip: $("#selChip"),
+  dockSel: $("#dockSel"),
+  btnClearSel: $("#btnClearSel"),
+  appBarSub: $("#appBarSub"),
+  confirmModal: $("#confirmModal"),
+  confirmDesc: $("#confirmDesc"),
+  confirmCancel: $("#confirmCancel"),
+  confirmOk: $("#confirmOk"),
+  confirmBackdrop: $("#confirmBackdrop"),
   status: $("#statusLine"),
   sheet: $("#detailSheet"),
   sheetBody: $("#sheetBody"),
   sheetBackdrop: $("#sheetBackdrop"),
   sheetClose: $("#sheetClose"),
+  sheetBack: $("#sheetBack"),
+  dockHint: $("#dockHint"),
   btnSuggest: $("#btnSuggest"),
   apiKey: $("#apiKey"),
   btnSaveKey: $("#btnSaveKey"),
   keyHint: $("#keyHint"),
   tasteOpts: $("#tasteOpts"),
+  layoutBtns: $$(".layout-btn"),
 };
 
-function setTab(tab) {
+let confirmResolver = null;
+
+function syncCardLayout() {
+  const list = cardLayout === "list";
+  els.exploreGrid.classList.toggle("is-list", list);
+  els.grid.classList.toggle("is-list", list);
+  document.querySelectorAll(".layout-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.layout === cardLayout);
+  });
+}
+
+function setCardLayout(mode) {
+  cardLayout = mode === "list" ? "list" : "grid";
+  localStorage.setItem(LAYOUT_KEY, cardLayout);
+  syncCardLayout();
+}
+
+function setTab(tab, { syncHash = true } = {}) {
   state.tab = tab;
   $$(".view-tab").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === tab));
   els.exploreView.hidden = tab !== "explore";
   els.watchedView.hidden = tab !== "watched";
   els.suggestView.hidden = tab !== "suggest";
+  if (els.tasteOpts) els.tasteOpts.hidden = tab !== "explore";
+  updateDockChrome(tab);
+  updateSelectionUI();
+  if (syncHash && els.sheet.hidden) syncTabHash(tab, true);
   if (tab === "explore") bootExplore();
   if (tab === "suggest" && state.suggestRanked.length && els.sugList.children.length === 0) {
     appendSuggestions();
   }
 }
 
-function updateSelBadge() {
-  els.selBadge.textContent = state.selected.size ? `${state.selected.size} referências` : "";
-  els.selBadge.hidden = !state.selected.size;
+function refreshSelectionOnCards() {
+  for (const card of $$(".media-card", els.exploreGrid)) {
+    const key = card.dataset.ref;
+    if (key) syncCardSelection(card, key);
+  }
+  for (const card of $$(".media-card", els.grid)) {
+    const key = card.dataset.key;
+    if (key) syncCardSelection(card, key);
+  }
+}
+
+function updateSelectionUI() {
+  const n = state.selected.size;
+  const label = n === 1 ? "1 referência" : `${n} referências`;
+  if (els.selBadge) els.selBadge.textContent = n ? label : "";
+  if (els.selChip) {
+    els.selChip.textContent = n ? String(n) : "";
+    els.selChip.hidden = !n;
+    els.selChip.setAttribute("aria-label", n ? `${label} marcadas` : "");
+  }
+  if (els.dockSel) els.dockSel.hidden = !n;
+  if (els.btnClearSel) els.btnClearSel.disabled = !n;
+  updateDockChrome(state.tab);
+}
+
+function openConfirm({ title, desc, okLabel = "Confirmar" }) {
+  return new Promise((resolve) => {
+    confirmResolver = resolve;
+    $("#confirmTitle", els.confirmModal).textContent = title;
+    els.confirmDesc.textContent = desc;
+    els.confirmOk.textContent = okLabel;
+    els.confirmModal.hidden = false;
+    document.body.classList.add("confirm-open");
+    els.confirmCancel.focus();
+  });
+}
+
+function closeConfirm(result) {
+  els.confirmModal.hidden = true;
+  document.body.classList.remove("confirm-open");
+  if (confirmResolver) {
+    confirmResolver(result);
+    confirmResolver = null;
+  }
+}
+
+async function askClearSelections() {
+  const n = state.selected.size;
+  if (!n) return;
+  const desc =
+    n === 1
+      ? "A referência marcada neste dispositivo será removida. Você pode marcar de novo quando quiser."
+      : `As ${n} referências marcadas neste dispositivo serão removidas. Você pode marcar de novo quando quiser.`;
+  const ok = await openConfirm({
+    title: "Limpar referências?",
+    desc,
+    okLabel: "Limpar tudo",
+  });
+  if (!ok) return;
+  clearAllSelections();
+  refreshSelectionOnCards();
+  state.suggestRanked = [];
+  state.suggestShown = 0;
+  state.suggestDone = false;
+  if (els.sugList) els.sugList.innerHTML = "";
+  if (els.status) els.status.textContent = "Referências limpas. Marque novos títulos em Explorar.";
+  updateSelectionUI();
 }
 
 function updateStats() {
   const c = counts();
   const vis = filteredCatalog().length;
   els.stats.textContent = `${vis} de ${c.total} no Nuvio · ${c.series} séries · ${c.movies} filmes`;
-  updateSelBadge();
+  updateSelectionUI();
 }
 
 function cardPosterHtml(poster_path, lazyKey) {
@@ -101,7 +249,7 @@ function cardPosterHtml(poster_path, lazyKey) {
 }
 
 function selectionHint(selected) {
-  return selected ? "✓ Marcado neste dispositivo" : "Toque no card para marcar";
+  return selected ? "✓ Referência marcada" : "Toque para marcar";
 }
 
 function cardFooterHtml(selected) {
@@ -125,7 +273,7 @@ function syncCardSelection(card, key) {
 function applyCardSelection(card, key) {
   toggleSelected(key);
   syncCardSelection(card, key);
-  updateSelBadge();
+  updateSelectionUI();
 }
 
 function wireMediaCard(card, selectionKey, onDetail) {
@@ -356,13 +504,22 @@ function openSuggestDetail(entry) {
 }
 
 function openSheetSkeleton(title) {
+  const opening = els.sheet.hidden;
   els.sheet.hidden = false;
   els.sheetBackdrop.hidden = false;
+  els.sheetBackdrop.setAttribute("aria-hidden", "false");
+  els.sheet.removeAttribute("aria-hidden");
   els.sheetBody.innerHTML = `
     <div class="sheet-hero skeleton wide"></div>
     <h2 class="sheet-title">${escapeHtml(title)}</h2>
     <p class="sheet-loading">Carregando sinopse e ficha técnica…</p>`;
   document.body.classList.add("sheet-open");
+  if (opening) {
+    sheetHistoryPushed = true;
+    const st = { ...(history.state || {}), nuvioSheet: 1, nuvioTab: state.tab };
+    history.pushState(st, "", `${location.pathname}${location.search}#detalhe`);
+  }
+  requestAnimationFrame(() => els.sheetBack?.focus());
 }
 
 function sheetTrailersHtml(trailers) {
@@ -453,10 +610,14 @@ function bindSheetMedia() {
 function paintSheet(d, extraRows = []) {
   const rows = [...extraRows, ...(d.rows || [])];
   const chips = (d.genres || []).map((g) => `<span class="tag">${escapeHtml(g)}</span>`).join("");
-  const links = [
-    d.tmdb_url ? `<a href="${d.tmdb_url}" target="_blank" rel="noopener">TMDB</a>` : "",
-    d.imdb_url ? `<a href="${d.imdb_url}" target="_blank" rel="noopener">IMDb</a>` : "",
-  ].filter(Boolean).join(" · ");
+  const extLinks = [
+    d.tmdb_url
+      ? `<a class="ext-link" href="${d.tmdb_url}" target="_blank" rel="noopener noreferrer">Abrir no TMDB ↗</a>`
+      : "",
+    d.imdb_url
+      ? `<a class="ext-link ext-imdb" href="${d.imdb_url}" target="_blank" rel="noopener noreferrer">Abrir no IMDb ↗</a>`
+      : "",
+  ].filter(Boolean);
 
   els.sheetBody.innerHTML = `
     <div class="sheet-hero${d.poster_path ? "" : " placeholder"}">
@@ -473,16 +634,25 @@ function paintSheet(d, extraRows = []) {
         ${rows.map((r) => `<div class="fact"><dt>${escapeHtml(r.k)}</dt><dd>${escapeHtml(r.v)}</dd></div>`).join("")}
       </dl>
       ${sheetCastHtml(d.cast)}
-      ${links ? `<p class="sheet-links">${links}</p>` : ""}
+      ${extLinks.length ? `<nav class="sheet-external" aria-label="Links externos">${extLinks.join("")}</nav>` : ""}
     </div>`;
   bindSheetMedia();
 }
 
-function closeSheet() {
+function closeSheet({ fromPopstate = false } = {}) {
+  if (els.sheet.hidden) return;
+  if (!fromPopstate && sheetHistoryPushed) {
+    sheetHistoryPushed = false;
+    history.back();
+    return;
+  }
+  sheetHistoryPushed = false;
   const frame = $("#sheetTrailerFrame", els.sheetBody);
   if (frame) frame.src = "";
   els.sheet.hidden = true;
   els.sheetBackdrop.hidden = true;
+  els.sheetBackdrop.setAttribute("aria-hidden", "true");
+  els.sheet.setAttribute("aria-hidden", "true");
   document.body.classList.remove("sheet-open");
 }
 
@@ -639,6 +809,20 @@ function debounce(fn, ms) {
 async function init() {
   applyKeyFromUrl();
   applyRuntimeConfig();
+  state.tab = tabFromHash();
+  if (location.hash.replace(/^#/, "").toLowerCase() === "detalhe") {
+    syncTabHash(state.tab, true);
+  }
+  syncCardLayout();
+  document.addEventListener("click", (e) => {
+    const mode = e.target.closest(".layout-btn")?.dataset.layout;
+    if (mode) setCardLayout(mode);
+  });
+
+  els.btnClearSel?.addEventListener("click", () => askClearSelections());
+  els.confirmCancel?.addEventListener("click", () => closeConfirm(false));
+  els.confirmBackdrop?.addEventListener("click", () => closeConfirm(false));
+  els.confirmOk?.addEventListener("click", () => closeConfirm(true));
   if (state.apiKey) els.apiKey.value = state.apiKey;
   if (els.keyHint) els.keyHint.textContent = `${location.origin}${location.pathname}?key=SUA_CHAVE`;
 
@@ -653,13 +837,35 @@ async function init() {
 
   els.tabs.addEventListener("click", (e) => {
     const tab = e.target.closest("[data-tab]")?.dataset.tab;
-    if (tab) setTab(tab);
+    if (!tab || tab === state.tab) return;
+    if (!els.sheet.hidden) {
+      sheetHistoryPushed = false;
+      closeSheet({ fromPopstate: true });
+    }
+    history.pushState(
+      { nuvioTab: tab },
+      "",
+      location.pathname + location.search + hashForTab(tab),
+    );
+    setTab(tab, { syncHash: false });
   });
 
-  els.sheetClose.addEventListener("click", closeSheet);
-  els.sheetBackdrop.addEventListener("click", closeSheet);
+  window.addEventListener("popstate", () => {
+    if (!els.sheet.hidden) {
+      closeSheet({ fromPopstate: true });
+      return;
+    }
+    setTab(tabFromHash(), { syncHash: false });
+  });
+
+  els.sheetClose.addEventListener("click", () => closeSheet());
+  els.sheetBack?.addEventListener("click", () => closeSheet());
+  els.sheetBackdrop.addEventListener("click", () => closeSheet());
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeSheet();
+    if (e.key === "Escape") {
+      if (!els.confirmModal.hidden) closeConfirm(false);
+      else closeSheet();
+    }
   });
 
   els.btnSuggest.addEventListener("click", runSuggest);
@@ -679,8 +885,8 @@ async function init() {
     els.stats.textContent = err.message;
   }
 
-  updateSelBadge();
-  setTab("explore");
+  updateSelectionUI();
+  setTab(state.tab);
 }
 
 init();

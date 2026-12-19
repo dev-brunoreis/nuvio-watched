@@ -546,6 +546,13 @@ export function toggleSelected(key) {
   saveSelected();
 }
 
+export function clearAllSelections() {
+  if (!state.selected.size) return false;
+  state.selected.clear();
+  saveSelected();
+  return true;
+}
+
 export function setupLazyPosters(root) {
   if (posterObserver) posterObserver.disconnect();
   posterObserver = new IntersectionObserver(
