@@ -126,6 +126,7 @@ const els = {
   btnSaveKey: $("#btnSaveKey"),
   keyHint: $("#keyHint"),
   tasteOpts: $("#tasteOpts"),
+  settingsFold: $("#settingsFold"),
   layoutBtns: $$(".layout-btn"),
 };
 
@@ -809,6 +810,11 @@ function debounce(fn, ms) {
 async function init() {
   applyKeyFromUrl();
   applyRuntimeConfig();
+  const build = globalThis.__NUVIO_CONFIG__?.build;
+  if (build && els.settingsFold) {
+    const sum = $("summary", els.settingsFold);
+    if (sum) sum.textContent = `Chave API TMDB · build ${build}`;
+  }
   state.tab = tabFromHash();
   if (location.hash.replace(/^#/, "").toLowerCase() === "detalhe") {
     syncTabHash(state.tab, true);

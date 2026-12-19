@@ -3,12 +3,18 @@ set -e
 
 HTML=/usr/share/nginx/html
 KEY="${TMDB_API_KEY:-${IMDB_API_KEY:-}}"
+BUILD=$(cat /etc/nuvio-build-id 2>/dev/null | tr -d '\n' || echo "dev")
+BUILD_SHORT=$(printf '%s' "$BUILD" | cut -c1-12)
+
+sed -i "s/__ASSET_V__/${BUILD_SHORT}/g" "$HTML/index.html"
 
 if [ -n "$KEY" ]; then
   escaped=$(printf '%s' "$KEY" | sed 's/\\/\\\\/g; s/"/\\"/g')
-  printf 'window.__NUVIO_CONFIG__ = { tmdbApiKey: "%s" };\n' "$escaped" >"$HTML/runtime-config.js"
+  build_esc=$(printf '%s' "$BUILD_SHORT" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf 'window.__NUVIO_CONFIG__ = { tmdbApiKey: "%s", build: "%s" };\n' "$escaped" "$build_esc" >"$HTML/runtime-config.js"
 else
-  printf 'window.__NUVIO_CONFIG__ = {};\n' >"$HTML/runtime-config.js"
+  build_esc=$(printf '%s' "$BUILD_SHORT" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  printf 'window.__NUVIO_CONFIG__ = { build: "%s" };\n' "$build_esc" >"$HTML/runtime-config.js"
 fi
 
 exec nginx -g 'daemon off;'

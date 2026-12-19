@@ -1,5 +1,8 @@
 FROM nginx:1.27-alpine
 
+ARG SOURCE_COMMIT=dev
+RUN echo "$SOURCE_COMMIT" > /etc/nuvio-build-id
+
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
