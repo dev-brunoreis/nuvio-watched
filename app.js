@@ -1,7 +1,6 @@
-import { generateSuggestionsJson } from "./suggest-llm.js";
+import { geminiGenerateJson } from "./gemini.js";
 
 const SUGGEST_COUNT_CHOICES = [14, 20, 28, 36];
-const SUGGEST_PROVIDER_CHOICES = ["auto", "huggingface", "gemini"];
 
 function loadTasteOpts() {
   const defaults = {
@@ -10,19 +9,16 @@ function loadTasteOpts() {
     onlySeries: false,
     onlyMovies: false,
     suggestCount: 20,
-    suggestProvider: "auto",
   };
   try {
     const raw = JSON.parse(localStorage.getItem("nuvio_taste_opts") || "{}");
     const n = Number(raw.suggestCount);
-    const provider = String(raw.suggestProvider || "auto");
     return {
       preferRecent: raw.preferRecent !== false,
       avoidBlockbuster: raw.avoidBlockbuster !== false,
       onlySeries: !!raw.onlySeries,
       onlyMovies: !!raw.onlyMovies,
       suggestCount: SUGGEST_COUNT_CHOICES.includes(n) ? n : defaults.suggestCount,
-      suggestProvider: SUGGEST_PROVIDER_CHOICES.includes(provider) ? provider : "auto",
     };
   } catch {
     return defaults;
@@ -33,7 +29,7 @@ export function saveTasteOpts() {
   localStorage.setItem("nuvio_taste_opts", JSON.stringify(state.tasteOpts));
 }
 
-export { SUGGEST_COUNT_CHOICES, SUGGEST_PROVIDER_CHOICES };
+export { SUGGEST_COUNT_CHOICES };
 
 const TMDB = "https://api.themoviedb.org/3";
 const IMG_W342 = "https://image.tmdb.org/t/p/w342";
@@ -114,7 +110,6 @@ export const state = {
   tab: "explore",
   apiKey: localStorage.getItem("tmdb_api_key") || "",
   geminiApiKey: localStorage.getItem("gemini_api_key") || "",
-  hfApiKey: localStorage.getItem("nuvio_hf_api_key") || "",
   browse: {
     type: "all",
     genre: "",
@@ -292,24 +287,12 @@ export function applyRuntimeConfig() {
     state.geminiModel = String(cfg.geminiModel).trim();
     globalThis.__nuvioGeminiModel = state.geminiModel;
   }
-  if (cfg.hfApiKey) {
-    state.hfApiKey = String(cfg.hfApiKey).trim();
-    localStorage.setItem("nuvio_hf_api_key", state.hfApiKey);
-  }
-  if (cfg.hfModel) {
-    state.hfModel = String(cfg.hfModel).trim();
-    globalThis.__nuvioHfModel = state.hfModel;
-  }
-  if (cfg.suggestProvider && SUGGEST_PROVIDER_CHOICES.includes(cfg.suggestProvider)) {
-    state.tasteOpts.suggestProvider = cfg.suggestProvider;
-  }
 }
 
 export function applyKeyFromUrl() {
   const p = new URLSearchParams(location.search);
   const tmdb = p.get("key") || p.get("tmdb");
   const gemini = p.get("gemini") || p.get("gkey");
-  const hf = p.get("hf") || p.get("hfkey");
   if (tmdb) {
     state.apiKey = tmdb.trim();
     localStorage.setItem("tmdb_api_key", state.apiKey);
@@ -318,11 +301,7 @@ export function applyKeyFromUrl() {
     state.geminiApiKey = gemini.trim();
     localStorage.setItem("gemini_api_key", state.geminiApiKey);
   }
-  if (hf) {
-    state.hfApiKey = hf.trim();
-    localStorage.setItem("nuvio_hf_api_key", state.hfApiKey);
-  }
-  if (tmdb || gemini || hf) {
+  if (tmdb || gemini) {
     history.replaceState({}, "", location.pathname + location.hash);
   }
 }
@@ -634,16 +613,7 @@ export async function buildGeminiSuggestions(onStage) {
     throw new Error("Marque pelo menos um título em Explorar (toque no card).");
   }
   if (!state.apiKey) throw new Error("Salve a API key do TMDB para buscar capas e detalhes.");
-  const provider = state.tasteOpts.suggestProvider || "auto";
-  const hasGemini = !!state.geminiApiKey;
-  const hasHf = !!state.hfApiKey;
-  if (provider === "gemini" && !hasGemini) throw new Error("Salve a chave Gemini em Ajustes.");
-  if (provider === "huggingface" && !hasHf) {
-    throw new Error("Salve o token Hugging Face em Ajustes (grátis em huggingface.co/settings/tokens).");
-  }
-  if (provider === "auto" && !hasGemini && !hasHf) {
-    throw new Error("Salve Gemini e/ou token Hugging Face em Ajustes para sugerir.");
-  }
+  if (!state.geminiApiKey) throw new Error("Salve a chave da API Gemini para sugerir.");
 
   const suggestCount = state.tasteOpts.suggestCount || 20;
 
@@ -672,18 +642,10 @@ ${refBlock}
 
 Sugira títulos que combinem com esse gosto.`;
 
-    const providerLabel =
-      provider === "huggingface" ? "Hugging Face" : provider === "gemini" ? "Gemini" : "IA (HF → Gemini)";
-    onStage?.(`Consultando ${providerLabel}…`, 2);
-    const parsed = await generateSuggestionsJson(
-      provider,
-      { geminiKey: state.geminiApiKey, hfKey: state.hfApiKey },
-      user,
-      system,
-      (info) => {
-        onStage?.(info.message || `Aguardando ${providerLabel}…`, 2, { geminiRetry: true });
-      },
-    );
+    onStage?.("Consultando o Gemini…", 2);
+    const parsed = await geminiGenerateJson(state.geminiApiKey, user, system, (info) => {
+      onStage?.(info.message || "Aguardando o Gemini…", 2, { geminiRetry: true });
+    });
     const rawList = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
     const list = rawList.slice(0, suggestCount);
     if (!list.length) throw new Error("Gemini não sugeriu nada — marque outras referências.");

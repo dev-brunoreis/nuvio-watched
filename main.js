@@ -21,7 +21,6 @@ import {
   genreOptionsForBrowse,
   saveTasteOpts,
   SUGGEST_COUNT_CHOICES,
-  SUGGEST_PROVIDER_CHOICES,
 } from "./app.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -54,7 +53,7 @@ function syncTabHash(tab, replace = true) {
 
 const TAB_SUB = {
   explore: "Explorar catálogo TMDB",
-  suggest: "Sugestões com IA (HF ou Gemini)",
+  suggest: "Sugestões com Gemini",
 };
 
 function updateDockChrome(tab) {
@@ -110,7 +109,6 @@ const els = {
   suggestLoadingSteps: $("#suggestLoadingSteps"),
   apiKey: $("#apiKey"),
   geminiKey: $("#geminiKey"),
-  hfKey: $("#hfKey"),
   btnSaveKey: $("#btnSaveKey"),
   keyHint: $("#keyHint"),
   tasteOpts: $("#tasteOpts"),
@@ -806,22 +804,12 @@ function setSuggestLoadingCompact(on) {
 }
 
 async function runSuggest() {
-  const provider = state.tasteOpts.suggestProvider || "auto";
-  const hasGemini = !!state.geminiApiKey;
-  const hasHf = !!state.hfApiKey;
-  const llmOk =
-    provider === "gemini" ? hasGemini : provider === "huggingface" ? hasHf : hasGemini || hasHf;
-
-  if (!state.apiKey || !llmOk) {
+  if (!state.apiKey || !state.geminiApiKey) {
     setTab("suggest");
     setSuggestStatus(
       !state.apiKey
         ? "Salve a chave TMDB em Ajustes."
-        : provider === "huggingface"
-          ? "Salve o token Hugging Face em Ajustes."
-          : provider === "gemini"
-            ? "Salve a chave Gemini em Ajustes."
-            : "Salve Gemini e/ou token Hugging Face em Ajustes.",
+        : "Salve a chave Gemini em Ajustes.",
       true,
     );
     return;
@@ -1078,9 +1066,6 @@ function wireFilters() {
     } else if (t.name === "suggestCount") {
       const n = Number(t.value);
       state.tasteOpts.suggestCount = SUGGEST_COUNT_CHOICES.includes(n) ? n : 20;
-    } else if (t.name === "suggestProvider") {
-      const v = String(t.value);
-      state.tasteOpts.suggestProvider = SUGGEST_PROVIDER_CHOICES.includes(v) ? v : "auto";
     } else if (t.name in state.tasteOpts) {
       state.tasteOpts[t.name] = t.checked;
     }
@@ -1096,13 +1081,11 @@ function syncTasteOptsUi() {
   const onlySeries = $('input[name="onlySeries"]', els.tasteOpts);
   const onlyMovies = $('input[name="onlyMovies"]', els.tasteOpts);
   const countSel = $('select[name="suggestCount"]', els.tasteOpts);
-  const providerSel = $('select[name="suggestProvider"]', els.tasteOpts);
   if (prefer) prefer.checked = o.preferRecent;
   if (avoid) avoid.checked = o.avoidBlockbuster;
   if (onlySeries) onlySeries.checked = o.onlySeries;
   if (onlyMovies) onlyMovies.checked = o.onlyMovies;
   if (countSel) countSel.value = String(o.suggestCount || 20);
-  if (providerSel) providerSel.value = o.suggestProvider || "auto";
 }
 
 async function init() {
@@ -1134,18 +1117,15 @@ async function init() {
   els.confirmOk?.addEventListener("click", () => closeConfirm(true));
   if (state.apiKey) els.apiKey.value = state.apiKey;
   if (state.geminiApiKey && els.geminiKey) els.geminiKey.value = state.geminiApiKey;
-  if (state.hfApiKey && els.hfKey) els.hfKey.value = state.hfApiKey;
   if (els.keyHint) {
-    els.keyHint.textContent = `${location.origin}${location.pathname}?key=TMDB&gemini=GEMINI&hf=HF_TOKEN`;
+    els.keyHint.textContent = `${location.origin}${location.pathname}?key=TMDB&gemini=GEMINI`;
   }
 
   els.btnSaveKey.addEventListener("click", () => {
     state.apiKey = els.apiKey.value.trim();
     state.geminiApiKey = els.geminiKey?.value.trim() || "";
-    state.hfApiKey = els.hfKey?.value.trim() || "";
     if (state.apiKey) localStorage.setItem("tmdb_api_key", state.apiKey);
     if (state.geminiApiKey) localStorage.setItem("gemini_api_key", state.geminiApiKey);
-    if (state.hfApiKey) localStorage.setItem("nuvio_hf_api_key", state.hfApiKey);
     exploreBooted = false;
     if (state.tab === "explore") bootExplore();
   });

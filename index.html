@@ -29,10 +29,9 @@
         <div class="api-bar">
           <input type="password" id="apiKey" class="input" placeholder="TMDB (catálogo e capas)" autocomplete="off" />
           <input type="password" id="geminiKey" class="input" placeholder="Gemini (sugestões)" autocomplete="off" />
-          <input type="password" id="hfKey" class="input" placeholder="Hugging Face (rápido)" autocomplete="off" />
           <button type="button" class="btn ghost" id="btnSaveKey">Salvar</button>
         </div>
-        <p class="micro-hint">TMDB: <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">themoviedb.org</a> · Gemini: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">AI Studio</a> · HF: <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">token grátis</a> — <code id="keyHint">?key=…</code></p>
+        <p class="micro-hint">TMDB: <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">themoviedb.org</a> · Gemini: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> — ou <code id="keyHint">?key=…&amp;gemini=…</code> uma vez.</p>
       </details>
     </header>
 
@@ -117,14 +116,6 @@
             <summary>Ajustar o gosto</summary>
             <div class="taste-panel" id="tasteOpts">
               <label class="taste-count">
-                <span>Motor de IA</span>
-                <select name="suggestProvider" class="input select taste-count-select" aria-label="Motor de sugestões">
-                  <option value="auto" selected>Auto (HF rápido → Gemini)</option>
-                  <option value="huggingface">Só Hugging Face</option>
-                  <option value="gemini">Só Gemini</option>
-                </select>
-              </label>
-              <label class="taste-count">
                 <span>Quantidade de sugestões</span>
                 <select name="suggestCount" class="input select taste-count-select" aria-label="Quantidade de sugestões">
                   <option value="14">14</option>
@@ -145,7 +136,7 @@
             <ol class="sug-loading-steps" id="suggestLoadingSteps">
               <li data-step="0">Lendo referências</li>
               <li data-step="1">Montando o mix</li>
-              <li data-step="2">IA (HF / Gemini)</li>
+              <li data-step="2">Gemini</li>
               <li data-step="3">Capas TMDB</li>
             </ol>
             <p class="sug-loading-step" id="suggestLoadingStep"></p>
