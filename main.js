@@ -11,7 +11,7 @@ import {
   toggleSelected,
   clearAllSelections,
   resolveTmdb,
-  fetchFullDetail,
+  fetchDetailStaged,
   formatDetail,
   buildSuggestionPool,
   loadMoreSuggestions,
@@ -323,7 +323,7 @@ function renderBrowseCard(item) {
       </p>
       ${cardFooterHtml(sel)}
     </div>`;
-  wireMediaCard(card, item.refKey, () => openTmdbDetail(item.media, item.id, item.title));
+  wireMediaCard(card, item.refKey, () => openTmdbDetail(item.media, item.id, item.title, item.poster_path));
   return card;
 }
 
@@ -425,32 +425,46 @@ function renderLibrary(reset = true) {
   updateStats();
 }
 
-async function openTmdbDetail(media, id, title) {
-  openSheetSkeleton(title);
+async function openTmdbDetail(media, id, title, previewPoster = null) {
+  await paintDetailStaged(media, id, title, previewPoster, (d) =>
+    isWatchedTitle(d.title) ? [{ k: "Nuvio", v: "Já está na sua lista assistida" }] : [],
+  );
+}
+
+async function paintDetailStaged(media, id, title, previewPoster, extraRowsFn) {
+  openSheetSkeleton(title, previewPoster);
   try {
-    const data = await fetchFullDetail(media, id);
-    const d = formatDetail(data, media);
-    const extra = isWatchedTitle(d.title) ? [{ k: "Nuvio", v: "Já está na sua lista assistida" }] : [];
-    paintSheet(d, extra);
+    await fetchDetailStaged(media, id, (d, stage) => {
+      const extra = typeof extraRowsFn === "function" ? extraRowsFn(d) : extraRowsFn || [];
+      paintSheet(d, extra, { mediaPending: stage === "core" });
+    });
   } catch (err) {
-    paintSheet({ title, overview: err.message, poster_path: null, genres: [], rows: [], media, tmdb_url: null, imdb_url: null });
+    paintSheet({
+      title,
+      overview: err.message,
+      poster_path: previewPoster,
+      genres: [],
+      rows: [],
+      media,
+      tmdb_url: null,
+      imdb_url: null,
+    });
   }
 }
 
 async function openCatalogDetail(key) {
   const item = state.catalog.find((i) => itemKey(i) === key);
   if (!item) return;
-  openSheetSkeleton(item.title);
   try {
     const r = await resolveTmdb(item);
     if (r) {
-      const data = await fetchFullDetail(r.media, r.id);
-      const d = formatDetail(data, r.media);
-      const extra = item.type === "series" && item.watched_episodes
-        ? [{ k: "No Nuvio", v: `${item.watched_episodes} episódio(s) assistidos` }]
-        : [{ k: "Nuvio", v: "Na sua lista assistida" }];
-      paintSheet(d, extra);
+      const extra = () =>
+        item.type === "series" && item.watched_episodes
+          ? [{ k: "No Nuvio", v: `${item.watched_episodes} episódio(s) assistidos` }]
+          : [{ k: "Nuvio", v: "Na sua lista assistida" }];
+      await paintDetailStaged(r.media, r.id, item.title, r.poster_path, extra);
     } else {
+      openSheetSkeleton(item.title);
       paintSheet({
         title: item.title,
         overview: "Sem IMDb — detalhes TMDB indisponíveis.",
@@ -463,6 +477,7 @@ async function openCatalogDetail(key) {
       });
     }
   } catch (err) {
+    openSheetSkeleton(item.title);
     paintSheet({
       title: item.title,
       overview: err.message,
@@ -477,7 +492,7 @@ async function openCatalogDetail(key) {
 }
 
 function openSuggestDetail(entry) {
-  openSheetSkeleton(entry.title);
+  openSheetSkeleton(entry.title, entry.poster_path);
   if (entry.enriched && entry.rows && entry.cast) {
     paintSheet({
       title: entry.title,
@@ -494,26 +509,49 @@ function openSuggestDetail(entry) {
     });
     return;
   }
-  fetchFullDetail(entry.media, entry.id)
-    .then((data) => {
-      const d = formatDetail(data, entry.media);
+  fetchDetailStaged(entry.media, entry.id, (d, stage) => {
+    const rows = [{ k: "Afinidade", v: entry.score?.toFixed(1) || "—" }, ...(d.rows || [])];
+    if (stage === "full") {
       entry.enriched = true;
       Object.assign(entry, d);
-      paintSheet({ ...d, rows: [{ k: "Afinidade", v: entry.score?.toFixed(1) || "—" }, ...d.rows] });
-    })
-    .catch((e) => paintSheet({ title: entry.title, overview: e.message, genres: [], rows: [], poster_path: entry.poster_path, media: entry.media }));
+    }
+    paintSheet({ ...d, rows }, [], { mediaPending: stage === "core" });
+  }).catch((e) =>
+    paintSheet({ title: entry.title, overview: e.message, genres: [], rows: [], poster_path: entry.poster_path, media: entry.media }),
+  );
 }
 
-function openSheetSkeleton(title) {
+function sheetHeroHtml(d) {
+  if (d.hero_backdrop) {
+    return `<div class="sheet-hero sheet-hero-backdrop" data-hero-mode="backdrop">
+      <img src="${backdropUrl(d.hero_backdrop)}" alt="" decoding="async" fetchpriority="high" />
+    </div>`;
+  }
+  if (d.poster_path) {
+    return `<div class="sheet-hero sheet-hero-poster" data-hero-mode="poster">
+      <img src="${posterUrl(d.poster_path, true)}" alt="" decoding="async" fetchpriority="high" />
+    </div>`;
+  }
+  return `<div class="sheet-hero placeholder wide skeleton"></div>`;
+}
+
+function openSheetSkeleton(title, poster_path = null) {
   const opening = els.sheet.hidden;
   els.sheet.hidden = false;
   els.sheetBackdrop.hidden = false;
   els.sheetBackdrop.setAttribute("aria-hidden", "false");
   els.sheet.removeAttribute("aria-hidden");
+  const hero = poster_path
+    ? `<div class="sheet-hero sheet-hero-poster" data-hero-mode="poster">
+        <img src="${posterUrl(poster_path, true)}" alt="" decoding="async" fetchpriority="high" />
+      </div>`
+    : `<div class="sheet-hero skeleton wide"></div>`;
   els.sheetBody.innerHTML = `
-    <div class="sheet-hero skeleton wide"></div>
-    <h2 class="sheet-title">${escapeHtml(title)}</h2>
-    <p class="sheet-loading">Carregando sinopse e ficha técnica…</p>`;
+    ${hero}
+    <div class="sheet-content">
+      <h2 class="sheet-title">${escapeHtml(title)}</h2>
+      <p class="sheet-loading">Carregando sinopse…</p>
+    </div>`;
   document.body.classList.add("sheet-open");
   if (opening) {
     sheetHistoryPushed = true;
@@ -523,7 +561,7 @@ function openSheetSkeleton(title) {
   requestAnimationFrame(() => els.sheetBack?.focus());
 }
 
-function sheetTrailersHtml(trailers) {
+function sheetTrailersHtml(trailers, deferIframe = false) {
   if (!trailers?.length) return "";
   const btns = trailers
     .map(
@@ -533,8 +571,9 @@ function sheetTrailersHtml(trailers) {
     )
     .join("");
   const first = trailers[0];
+  const embed = `https://www.youtube-nocookie.com/embed/${escapeHtml(first.key)}?rel=0&hl=pt`;
   return `
-    <section class="sheet-section">
+    <section class="sheet-section sheet-section-trailers">
       <h3 class="sheet-section-title">Trailers e vídeos</h3>
       <p class="sheet-section-sub">Prioridade para português quando o TMDB tiver.</p>
       <div class="trailer-picks" role="tablist">${btns}</div>
@@ -542,7 +581,8 @@ function sheetTrailersHtml(trailers) {
         <iframe
           id="sheetTrailerFrame"
           title="Trailer"
-          src="https://www.youtube-nocookie.com/embed/${escapeHtml(first.key)}?rel=0&hl=pt"
+          data-src="${embed}"
+          src="${deferIframe ? "" : embed}"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowfullscreen
           loading="lazy"
@@ -590,6 +630,13 @@ function sheetCastHtml(cast) {
     </section>`;
 }
 
+function ensureTrailerIframeLoaded() {
+  const frame = $("#sheetTrailerFrame", els.sheetBody);
+  if (!frame || frame.src) return;
+  const src = frame.dataset.src;
+  if (src) frame.src = src;
+}
+
 function bindSheetMedia() {
   els.sheetBody.querySelectorAll(".trailer-pick").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -600,15 +647,41 @@ function bindSheetMedia() {
       if (frame && key) frame.src = `https://www.youtube-nocookie.com/embed/${key}?rel=0&hl=pt&autoplay=1`;
     });
   });
-  const hero = els.sheetBody.querySelector(".sheet-hero img");
+  const trailerSection = $(".sheet-section-trailers", els.sheetBody);
+  if (trailerSection) {
+    const boot = () => ensureTrailerIframeLoaded();
+    if ("IntersectionObserver" in window) {
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            boot();
+            obs.disconnect();
+          }
+        },
+        { root: els.sheetBody, rootMargin: "120px 0px" },
+      );
+      obs.observe(trailerSection);
+    } else {
+      requestAnimationFrame(boot);
+    }
+  } else {
+    ensureTrailerIframeLoaded();
+  }
+
+  const heroWrap = $(".sheet-hero", els.sheetBody);
+  const heroImg = heroWrap?.querySelector("img");
   els.sheetBody.querySelectorAll(".gallery-shot").forEach((shot) => {
     shot.addEventListener("click", () => {
-      if (hero && shot.dataset.src) hero.src = shot.dataset.src;
+      if (!heroWrap || !heroImg || !shot.dataset.src) return;
+      heroWrap.classList.remove("sheet-hero-poster");
+      heroWrap.classList.add("sheet-hero-backdrop");
+      heroWrap.dataset.heroMode = "backdrop";
+      heroImg.src = shot.dataset.src;
     });
   });
 }
 
-function paintSheet(d, extraRows = []) {
+function paintSheet(d, extraRows = [], { mediaPending = false } = {}) {
   const rows = [...extraRows, ...(d.rows || [])];
   const chips = (d.genres || []).map((g) => `<span class="tag">${escapeHtml(g)}</span>`).join("");
   const extLinks = [
@@ -620,21 +693,21 @@ function paintSheet(d, extraRows = []) {
       : "",
   ].filter(Boolean);
 
+  const mediaBlock = mediaPending
+    ? `<p class="sheet-loading sheet-media-loading">Carregando trailers, galeria e elenco…</p>`
+  : `${sheetTrailersHtml(d.trailers, true)}${sheetGalleryHtml(d.backdrops)}${sheetCastHtml(d.cast)}`;
+
   els.sheetBody.innerHTML = `
-    <div class="sheet-hero${d.poster_path ? "" : " placeholder"}">
-      ${d.poster_path ? `<img src="${posterUrl(d.poster_path, true)}" alt="" />` : ""}
-    </div>
+    ${sheetHeroHtml(d)}
     <div class="sheet-content">
       <p class="sheet-kind">${d.media === "tv" ? "Série" : "Filme"}</p>
       <h2 class="sheet-title" id="sheetTitle">${escapeHtml(d.title)}</h2>
       ${chips ? `<div class="sheet-chips">${chips}</div>` : ""}
       <p class="sheet-overview">${escapeHtml(d.overview || "Sinopse não disponível.")}</p>
-      ${sheetTrailersHtml(d.trailers)}
-      ${sheetGalleryHtml(d.backdrops)}
+      <div class="sheet-media-block">${mediaBlock}</div>
       <dl class="sheet-facts">
         ${rows.map((r) => `<div class="fact"><dt>${escapeHtml(r.k)}</dt><dd>${escapeHtml(r.v)}</dd></div>`).join("")}
       </dl>
-      ${sheetCastHtml(d.cast)}
       ${extLinks.length ? `<nav class="sheet-external" aria-label="Links externos">${extLinks.join("")}</nav>` : ""}
     </div>`;
   bindSheetMedia();

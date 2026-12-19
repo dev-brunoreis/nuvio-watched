@@ -218,10 +218,52 @@ export function mediaYear(data, media) {
   return d ? Number(d.slice(0, 4)) : 0;
 }
 
+function mergeDetailPayload(core, imagesRes, videosRes, creditsRes) {
+  return {
+    ...core,
+    credits: creditsRes,
+    images: {
+      backdrops: imagesRes.backdrops || [],
+      posters: imagesRes.posters || [],
+    },
+    videos: videosRes,
+  };
+}
+
+export async function fetchDetailCore(media, id) {
+  return tmdbFetch(`/${media}/${id}?append_to_response=external_ids,keywords`);
+}
+
+export function fetchDetailEnrichment(media, id) {
+  return Promise.all([
+    tmdbFetch(`/${media}/${id}/images`),
+    tmdbFetch(`/${media}/${id}/videos`),
+    tmdbFetch(`/${media}/${id}/credits`),
+  ]).then(([images, videos, credits]) => ({ images, videos, credits }));
+}
+
+/** Carrega núcleo + imagens/vídeos/elenco em paralelo (3 pedidos + 1 núcleo). */
 export async function fetchFullDetail(media, id) {
-  return tmdbFetch(
-    `/${media}/${id}?append_to_response=external_ids,keywords,credits,images,videos`,
-  );
+  const enrichP = fetchDetailEnrichment(media, id);
+  const core = await fetchDetailCore(media, id);
+  const enrich = await enrichP;
+  return mergeDetailPayload(core, enrich.images, enrich.videos, enrich.credits);
+}
+
+/** Texto e ficha primeiro; mídia pesada em seguida (mesmo paralelismo do enrich). */
+export async function fetchDetailStaged(media, id, onStage) {
+  const enrichP = fetchDetailEnrichment(media, id);
+  const core = await fetchDetailCore(media, id);
+  const emptyMedia = {
+    ...core,
+    credits: { cast: [] },
+    images: { backdrops: [], posters: [] },
+    videos: { results: [] },
+  };
+  onStage(formatDetail(emptyMedia, media), "core");
+  const enrich = await enrichP;
+  const full = mergeDetailPayload(core, enrich.images, enrich.videos, enrich.credits);
+  onStage(formatDetail(full, media), "full");
 }
 
 export function formatDetail(data, media) {
@@ -255,14 +297,16 @@ export function formatDetail(data, media) {
     profile_path: c.profile_path,
   }));
 
+  const backdrops = pickBackdrops(data);
   return {
     title: data.title || data.name,
     overview: data.overview || data.tagline || "",
     poster_path: data.poster_path,
+    hero_backdrop: backdrops[0] || null,
     genres,
     rows,
     cast,
-    backdrops: pickBackdrops(data),
+    backdrops,
     trailers: pickTrailers(data.videos?.results),
     tmdb_url: `https://www.themoviedb.org/${media}/${data.id}`,
     imdb_url: imdb ? `https://www.imdb.com/title/${imdb}/` : null,
