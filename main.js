@@ -1,6 +1,7 @@
 import {
   state,
   applyKeyFromUrl,
+  applyRuntimeConfig,
   itemKey,
   escapeHtml,
   posterUrl,
@@ -637,6 +638,7 @@ function debounce(fn, ms) {
 
 async function init() {
   applyKeyFromUrl();
+  applyRuntimeConfig();
   if (state.apiKey) els.apiKey.value = state.apiKey;
   if (els.keyHint) els.keyHint.textContent = `${location.origin}${location.pathname}?key=SUA_CHAVE`;
 

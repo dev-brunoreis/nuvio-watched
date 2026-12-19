@@ -163,6 +163,13 @@ function saveSelected() {
   localStorage.setItem("nuvio_selected", JSON.stringify([...state.selected]));
 }
 
+export function applyRuntimeConfig() {
+  const k = globalThis.__NUVIO_CONFIG__?.tmdbApiKey;
+  if (!k) return;
+  state.apiKey = String(k).trim();
+  localStorage.setItem("tmdb_api_key", state.apiKey);
+}
+
 export function applyKeyFromUrl() {
   const p = new URLSearchParams(location.search);
   const k = p.get("key") || p.get("tmdb");
