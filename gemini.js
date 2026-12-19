@@ -2,10 +2,10 @@ import { parseJsonObject } from "./llm-json.js";
 
 /** Modelos em ordem de preferência; o primeiro disponível na config vem antes. */
 const GEMINI_FALLBACK_MODELS = [
+  "gemini-3.5-flash-lite",
   "gemini-2.5-flash",
   "gemini-2.0-flash",
   "gemini-2.5-flash-lite",
-  "gemini-2.0-flash-lite",
 ];
 
 function primaryModelId() {
@@ -15,7 +15,7 @@ function primaryModelId() {
   return m || "gemini-3.8-flash";
 }
 
-const GEMINI_FAST_MODELS = ["gemini-2.0-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-flash"];
+const GEMINI_FAST_MODELS = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"];
 
 function modelCandidates(fastFirst = false) {
   const primary = primaryModelId();

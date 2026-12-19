@@ -4,7 +4,7 @@ set -e
 HTML=/usr/share/nginx/html
 KEY="${TMDB_API_KEY:-${IMDB_API_KEY:-}}"
 GEMINI_KEY="${GEMINI_API_KEY:-}"
-GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.0-flash-lite}"
+GEMINI_MODEL="${GEMINI_MODEL:-gemini-3.5-flash-lite}"
 HF_API_KEY="${HF_API_KEY:-${HUGGINGFACE_API_KEY:-}}"
 HF_MODEL="${HF_MODEL:-Qwen/Qwen2.5-7B-Instruct}"
 SUGGEST_PROVIDER="${SUGGEST_PROVIDER:-auto}"
