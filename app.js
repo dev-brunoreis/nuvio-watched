@@ -1,4 +1,35 @@
-import { geminiGenerateJson, sleep } from "./gemini.js";
+import { geminiGenerateJson } from "./gemini.js";
+
+const SUGGEST_COUNT_CHOICES = [14, 20, 28, 36];
+
+function loadTasteOpts() {
+  const defaults = {
+    preferRecent: true,
+    avoidBlockbuster: true,
+    onlySeries: false,
+    onlyMovies: false,
+    suggestCount: 20,
+  };
+  try {
+    const raw = JSON.parse(localStorage.getItem("nuvio_taste_opts") || "{}");
+    const n = Number(raw.suggestCount);
+    return {
+      preferRecent: raw.preferRecent !== false,
+      avoidBlockbuster: raw.avoidBlockbuster !== false,
+      onlySeries: !!raw.onlySeries,
+      onlyMovies: !!raw.onlyMovies,
+      suggestCount: SUGGEST_COUNT_CHOICES.includes(n) ? n : defaults.suggestCount,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveTasteOpts() {
+  localStorage.setItem("nuvio_taste_opts", JSON.stringify(state.tasteOpts));
+}
+
+export { SUGGEST_COUNT_CHOICES };
 
 const TMDB = "https://api.themoviedb.org/3";
 const IMG_W342 = "https://image.tmdb.org/t/p/w342";
@@ -39,18 +70,43 @@ export const TV_GENRES = [
   { id: 37, name: "Faroeste" },
 ];
 
+function loadSelectedMeta() {
+  const meta = new Map();
+  try {
+    const raw = JSON.parse(localStorage.getItem("nuvio_selected_meta") || "{}");
+    if (raw && typeof raw === "object") {
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof k === "string" && k.startsWith("tmdb:") && v && typeof v === "object") {
+          meta.set(k, {
+            title: String(v.title || "").trim(),
+            poster_path: v.poster_path || null,
+            media: v.media === "tv" ? "tv" : v.media === "movie" ? "movie" : null,
+          });
+        }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return meta;
+}
+
 function loadSelected() {
   const raw = JSON.parse(localStorage.getItem("nuvio_selected") || "[]");
-  const keys = raw.filter((k) => typeof k === "string" && k.startsWith("tmdb:"));
-  if (keys.length !== raw.length) {
-    localStorage.setItem("nuvio_selected", JSON.stringify(keys));
+  const keys = raw
+    .map((k) => (typeof k === "string" ? k : k?.key))
+    .filter((k) => typeof k === "string" && k.startsWith("tmdb:"));
+  const unique = [...new Set(keys)];
+  if (unique.length !== raw.length || raw.some((x) => typeof x !== "string")) {
+    localStorage.setItem("nuvio_selected", JSON.stringify(unique));
   }
-  return new Set(keys);
+  return new Set(unique);
 }
 
 export const state = {
   /** Marcações persistem neste navegador/dispositivo (localStorage). */
   selected: loadSelected(),
+  selectedMeta: loadSelectedMeta(),
   tab: "explore",
   apiKey: localStorage.getItem("tmdb_api_key") || "",
   geminiApiKey: localStorage.getItem("gemini_api_key") || "",
@@ -68,12 +124,7 @@ export const state = {
   },
   suggestRanked: [],
   suggestLoading: false,
-  tasteOpts: {
-    preferRecent: true,
-    avoidBlockbuster: true,
-    onlySeries: false,
-    onlyMovies: false,
-  },
+  tasteOpts: loadTasteOpts(),
 };
 
 const tmdbCache = new Map();
@@ -114,9 +165,16 @@ function langLabel(iso) {
   return iso.toUpperCase();
 }
 
+function normalizeVideoSite(site) {
+  const s = (site || "").toLowerCase();
+  if (s === "youtube") return "youtube";
+  if (s === "vimeo") return "vimeo";
+  return "";
+}
+
 function pickTrailers(results) {
   if (!results?.length) return [];
-  const yt = results.filter((v) => v.site === "YouTube");
+  const playable = results.filter((v) => v?.key && normalizeVideoSite(v.site));
   const score = (v) => {
     const lang = (v.iso_639_1 || "").toLowerCase();
     let s = 0;
@@ -127,13 +185,16 @@ function pickTrailers(results) {
     if (v.type === "Trailer") s += 40;
     else if (v.type === "Teaser") s += 25;
     else if (v.type === "Clip") s += 10;
+    else if (v.type === "Featurette") s += 8;
+    if (normalizeVideoSite(v.site) === "youtube") s += 5;
     return s;
   };
-  return [...yt]
+  return [...playable]
     .sort((a, b) => score(b) - score(a))
     .slice(0, 8)
     .map((v) => ({
       key: v.key,
+      site: normalizeVideoSite(v.site),
       name: v.name || v.type || "Vídeo",
       type: v.type,
       lang: langLabel(v.iso_639_1),
@@ -155,6 +216,61 @@ function pickBackdrops(data) {
 
 function saveSelected() {
   localStorage.setItem("nuvio_selected", JSON.stringify([...state.selected]));
+  const metaObj = {};
+  for (const key of state.selected) {
+    const m = state.selectedMeta.get(key);
+    if (m) metaObj[key] = m;
+  }
+  localStorage.setItem("nuvio_selected_meta", JSON.stringify(metaObj));
+}
+
+export function parseRefKey(key) {
+  if (!key?.startsWith("tmdb:")) return null;
+  const [, media, id] = key.split(":");
+  if (!media || !id) return null;
+  return { media, id: Number(id) };
+}
+
+export function getSelectedEntries() {
+  const out = [];
+  for (const key of state.selected) {
+    const ref = parseRefKey(key);
+    if (!ref) continue;
+    const m = state.selectedMeta.get(key);
+    out.push({
+      key,
+      media: ref.media,
+      id: ref.id,
+      title: m?.title || `TMDB #${ref.id}`,
+      poster_path: m?.poster_path || null,
+    });
+  }
+  return out;
+}
+
+export async function hydrateSelectedMeta(keys = null) {
+  const list = keys ? [...keys] : [...state.selected];
+  const pending = list.filter((key) => {
+    const m = state.selectedMeta.get(key);
+    return !m?.title || m.title.startsWith("TMDB #");
+  });
+  await Promise.all(
+    pending.map(async (key) => {
+      const ref = parseRefKey(key);
+      if (!ref) return;
+      try {
+        const data = await fetchDetailCore(ref.media, ref.id);
+        state.selectedMeta.set(key, {
+          title: data.title || data.name || `TMDB #${ref.id}`,
+          poster_path: data.poster_path || null,
+          media: ref.media,
+        });
+      } catch {
+        /* keep placeholder */
+      }
+    }),
+  );
+  saveSelected();
 }
 
 export function applyRuntimeConfig() {
@@ -169,6 +285,7 @@ export function applyRuntimeConfig() {
   }
   if (cfg.geminiModel) {
     state.geminiModel = String(cfg.geminiModel).trim();
+    globalThis.__nuvioGeminiModel = state.geminiModel;
   }
 }
 
@@ -202,9 +319,76 @@ async function tmdbFetch(path) {
   return data;
 }
 
+/** TMDB com pt-BR costuma devolver poucos/zero vídeos; mescla en-US + pt-BR. */
+async function tmdbFetchVideos(media, id) {
+  const cacheKey = `videos-merged:${media}:${id}`;
+  if (tmdbCache.has(cacheKey)) return tmdbCache.get(cacheKey);
+
+  const key = state.apiKey;
+  if (!key) throw new Error("Configure a API key do TMDB.");
+  const base = `${TMDB}/${media}/${id}/videos?api_key=${encodeURIComponent(key)}`;
+
+  const read = async (lang) => {
+    try {
+      const res = await fetch(`${base}&language=${encodeURIComponent(lang)}`);
+      if (!res.ok) return { results: [] };
+      return res.json();
+    } catch {
+      return { results: [] };
+    }
+  };
+
+  const [en, pt] = await Promise.all([read("en-US"), read("pt-BR")]);
+  const byId = new Map();
+  for (const v of [...(en.results || []), ...(pt.results || [])]) {
+    if (!v?.key) continue;
+    const site = normalizeVideoSite(v.site);
+    if (!site) continue;
+    byId.set(`${site}:${v.key}`, { ...v, site: v.site || (site === "youtube" ? "YouTube" : "Vimeo") });
+  }
+
+  const data = { id, results: [...byId.values()] };
+  tmdbCache.set(cacheKey, data);
+  return data;
+}
+
 export function mediaYear(data, media) {
   const d = media === "tv" ? data.first_air_date : data.release_date;
   return d ? Number(d.slice(0, 4)) : 0;
+}
+
+function mapSearchHit(r, media) {
+  const m = media === "tv" ? "tv" : "movie";
+  return {
+    title: r.title || r.name || "",
+    media: m,
+    year: mediaYear(r, m),
+    poster_path: r.poster_path || null,
+  };
+}
+
+/** Autocomplete TMDB enquanto digita (mín. 2 caracteres). */
+export async function fetchSearchSuggestions(query, limit = 8) {
+  const q = query.trim();
+  if (q.length < 2 || !state.apiKey) return [];
+  const type = state.browse.type;
+  const enc = encodeURIComponent(q);
+  let hits = [];
+
+  if (type === "movie") {
+    const data = await tmdbFetch(`/search/movie?query=${enc}&include_adult=false&page=1`);
+    hits = (data.results || []).map((r) => mapSearchHit(r, "movie"));
+  } else if (type === "tv") {
+    const data = await tmdbFetch(`/search/tv?query=${enc}&include_adult=false&page=1`);
+    hits = (data.results || []).map((r) => mapSearchHit(r, "tv"));
+  } else {
+    const data = await tmdbFetch(`/search/multi?query=${enc}&include_adult=false&page=1`);
+    hits = (data.results || [])
+      .filter((r) => r.media_type === "movie" || r.media_type === "tv")
+      .map((r) => mapSearchHit(r, r.media_type));
+  }
+
+  return hits.filter((h) => h.title).slice(0, limit);
 }
 
 function mergeDetailPayload(core, imagesRes, videosRes, creditsRes) {
@@ -223,12 +407,20 @@ export async function fetchDetailCore(media, id) {
   return tmdbFetch(`/${media}/${id}?append_to_response=external_ids,keywords`);
 }
 
+function settleEnrich(p) {
+  return p.catch(() => null);
+}
+
 export function fetchDetailEnrichment(media, id) {
   return Promise.all([
-    tmdbFetch(`/${media}/${id}/images`),
-    tmdbFetch(`/${media}/${id}/videos`),
-    tmdbFetch(`/${media}/${id}/credits`),
-  ]).then(([images, videos, credits]) => ({ images, videos, credits }));
+    settleEnrich(tmdbFetch(`/${media}/${id}/images`)),
+    settleEnrich(tmdbFetchVideos(media, id)),
+    settleEnrich(tmdbFetch(`/${media}/${id}/credits`)),
+  ]).then(([images, videos, credits]) => ({
+    images: images || { backdrops: [], posters: [] },
+    videos: videos || { results: [] },
+    credits: credits || { cast: [], crew: [] },
+  }));
 }
 
 /** Carrega núcleo + imagens/vídeos/elenco em paralelo (3 pedidos + 1 núcleo). */
@@ -317,19 +509,59 @@ function resolveSelectedRefs(limit = 12) {
 }
 
 async function fetchReferenceSummaries(refs) {
-  const out = [];
-  for (const r of refs) {
-    const data = await fetchDetailCore(r.media, r.id);
-    const genres = (data.genres || []).map((g) => g.name);
-    out.push({
-      title: data.title || data.name,
-      media: r.media,
-      year: mediaYear(data, r.media),
-      genres,
-      overview: (data.overview || "").slice(0, 280),
-    });
-  }
-  return out;
+  return Promise.all(
+    refs.map(async (r) => {
+      const data = await fetchDetailCore(r.media, r.id);
+      const genres = (data.genres || []).map((g) => g.name);
+      return {
+        title: data.title || data.name,
+        media: r.media,
+        year: mediaYear(data, r.media),
+        genres,
+        overview: (data.overview || "").slice(0, 280),
+      };
+    }),
+  );
+}
+
+async function attachTmdbMatches(suggestions, onStage) {
+  const total = suggestions.length;
+  if (!total) return [];
+  const slots = new Array(total).fill(null);
+  let next = 0;
+  let done = 0;
+  const concurrency = 5;
+
+  const runAt = async (i) => {
+    const hit = await searchTmdbMatch(suggestions[i]);
+    done += 1;
+    if (hit) {
+      slots[i] = hit;
+      state.suggestRanked = slots.filter((x) => x);
+      onStage?.(`Capas TMDB: ${done}/${total}`, 3, {
+        phase: "tmdb",
+        item: hit,
+        index: i,
+        done,
+        total,
+      });
+    } else {
+      onStage?.(`Capas TMDB: ${done}/${total}`, 3, { phase: "tmdb", done, total });
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, total) }, async () => {
+      while (next < total) {
+        const i = next;
+        next += 1;
+        if (i >= total) break;
+        await runAt(i);
+      }
+    }),
+  );
+
+  return slots.filter((x) => x);
 }
 
 function tastePromptLines() {
@@ -383,13 +615,14 @@ export async function buildGeminiSuggestions(onStage) {
   if (!state.apiKey) throw new Error("Salve a API key do TMDB para buscar capas e detalhes.");
   if (!state.geminiApiKey) throw new Error("Salve a chave da API Gemini para sugerir.");
 
+  const suggestCount = state.tasteOpts.suggestCount || 20;
+
   state.suggestLoading = true;
   try {
     onStage?.("Lendo suas referências…", 0);
     const summaries = await fetchReferenceSummaries(refs);
-    await sleep(500);
 
-    onStage?.("Gemini está montando o mix ideal…", 1);
+    onStage?.("Preparando pedido pro Gemini…", 1);
     const refBlock = summaries
       .map(
         (s, i) =>
@@ -399,7 +632,7 @@ export async function buildGeminiSuggestions(onStage) {
 
     const system = `Você é curador de filmes e séries. Responda SOMENTE JSON válido no formato:
 {"suggestions":[{"title":"...","media":"movie"|"tv","year":2020,"reason":"1 frase em pt-BR"}]}
-Regras: 14 sugestões; títulos reais; não repetir referências; reasons curtas e específicas.`;
+Regras: exatamente ${suggestCount} sugestões; títulos reais; não repetir referências; reasons curtas e específicas.`;
 
     const user = `Preferências do usuário:
 ${tastePromptLines()}
@@ -409,21 +642,16 @@ ${refBlock}
 
 Sugira títulos que combinem com esse gosto.`;
 
-    await sleep(350);
-    onStage?.("Consultando o Gemini…", 2);
-    const parsed = await geminiGenerateJson(state.geminiApiKey, user, system);
-    const list = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
+    onStage?.("Aguardando o Gemini (pode levar um pouco)…", 2);
+    const parsed = await geminiGenerateJson(state.geminiApiKey, user, system, (info) => {
+      onStage?.(info.message || "Aguardando o Gemini…", 2, { geminiRetry: true });
+    });
+    const rawList = Array.isArray(parsed.suggestions) ? parsed.suggestions : [];
+    const list = rawList.slice(0, suggestCount);
     if (!list.length) throw new Error("Gemini não sugeriu nada — marque outras referências.");
 
-    await sleep(450);
-    onStage?.("Buscando capas no TMDB…", 3);
-    const ranked = [];
-    for (let i = 0; i < list.length; i += 1) {
-      onStage?.(`Amarrando título ${i + 1} de ${list.length}…`, 3);
-      const hit = await searchTmdbMatch(list[i]);
-      if (hit) ranked.push(hit);
-      await sleep(120);
-    }
+    onStage?.(`Buscando ${list.length} capas no TMDB…`, 3, { phase: "tmdb" });
+    const ranked = await attachTmdbMatches(list, onStage);
 
     if (!ranked.length) {
       throw new Error("Não achei os títulos no TMDB. Tente Sugerir de novo.");
@@ -438,15 +666,35 @@ Sugira títulos que combinem com esse gosto.`;
 
 /* ——— UI helpers ——— */
 
-export function toggleSelected(key) {
-  if (state.selected.has(key)) state.selected.delete(key);
-  else state.selected.add(key);
+export function toggleSelected(key, meta = null) {
+  if (state.selected.has(key)) {
+    state.selected.delete(key);
+    state.selectedMeta.delete(key);
+  } else {
+    state.selected.add(key);
+    if (meta) {
+      state.selectedMeta.set(key, {
+        title: String(meta.title || "").trim(),
+        poster_path: meta.poster_path || null,
+        media: meta.media === "tv" ? "tv" : meta.media === "movie" ? "movie" : null,
+      });
+    }
+  }
   saveSelected();
+}
+
+export function removeSelected(key) {
+  if (!state.selected.has(key)) return false;
+  state.selected.delete(key);
+  state.selectedMeta.delete(key);
+  saveSelected();
+  return true;
 }
 
 export function clearAllSelections() {
   if (!state.selected.size) return false;
   state.selected.clear();
+  state.selectedMeta.clear();
   saveSelected();
   return true;
 }

@@ -7,14 +7,20 @@ import {
   backdropUrl,
   profileUrl,
   toggleSelected,
+  removeSelected,
   clearAllSelections,
+  getSelectedEntries,
+  hydrateSelectedMeta,
   fetchDetailStaged,
   buildGeminiSuggestions,
   setupInfiniteScroll,
   sentinelInView,
   fetchBrowsePage,
+  fetchSearchSuggestions,
   resetBrowse,
   genreOptionsForBrowse,
+  saveTasteOpts,
+  SUGGEST_COUNT_CHOICES,
 } from "./app.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -68,15 +74,22 @@ const els = {
   browseSearch: $("#browseSearch"),
   browseSearchForm: $("#browseSearchForm"),
   browseSearchClear: $("#browseSearchClear"),
+  searchSuggest: $("#searchSuggest"),
   browseDiscoverRow: $("#browseDiscoverRow"),
   browseGenre: $("#browseGenre"),
   browseSort: $("#browseSort"),
   browseTypePills: $("#browseTypePills"),
   sugList: $("#sugList"),
   selBadge: $("#selBadge"),
+  selBadgeText: $("#selBadgeText"),
   selChip: $("#selChip"),
   dockSel: $("#dockSel"),
   btnClearSel: $("#btnClearSel"),
+  btnViewSel: $("#btnViewSel"),
+  refsSheet: $("#refsSheet"),
+  refsSheetBackdrop: $("#refsSheetBackdrop"),
+  refsSheetBody: $("#refsSheetBody"),
+  refsSheetClose: $("#refsSheetClose"),
   appBarSub: $("#appBarSub"),
   confirmModal: $("#confirmModal"),
   confirmDesc: $("#confirmDesc"),
@@ -144,7 +157,9 @@ function refreshSelectionOnCards() {
 function updateSelectionUI() {
   const n = state.selected.size;
   const label = n === 1 ? "1 referência" : `${n} referências`;
-  if (els.selBadge) els.selBadge.textContent = n ? label : "";
+  const badgeEl = els.selBadgeText || els.selBadge;
+  if (badgeEl) badgeEl.textContent = n ? label : "";
+  if (els.selBadge) els.selBadge.hidden = !n;
   if (els.selChip) {
     els.selChip.textContent = n ? String(n) : "";
     els.selChip.hidden = !n;
@@ -175,6 +190,70 @@ function closeConfirm(result) {
     confirmResolver(result);
     confirmResolver = null;
   }
+}
+
+function closeRefsSheet() {
+  if (!els.refsSheet || els.refsSheet.hidden) return;
+  els.refsSheet.hidden = true;
+  if (els.refsSheetBackdrop) {
+    els.refsSheetBackdrop.hidden = true;
+    els.refsSheetBackdrop.setAttribute("aria-hidden", "true");
+  }
+  els.refsSheet.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("refs-open");
+}
+
+async function openRefsSheet() {
+  if (!els.refsSheet || !state.selected.size) return;
+  els.refsSheet.hidden = false;
+  if (els.refsSheetBackdrop) {
+    els.refsSheetBackdrop.hidden = false;
+    els.refsSheetBackdrop.setAttribute("aria-hidden", "false");
+  }
+  els.refsSheet.removeAttribute("aria-hidden");
+  document.body.classList.add("refs-open");
+  els.refsSheetBody.innerHTML = `<p class="sheet-loading">Carregando referências…</p>`;
+  await hydrateSelectedMeta();
+  paintRefsSheet();
+  els.refsSheetClose?.focus();
+}
+
+function paintRefsSheet() {
+  const entries = getSelectedEntries();
+  if (!entries.length) {
+    els.refsSheetBody.innerHTML = `<p class="refs-empty">Nenhuma referência marcada.</p>`;
+    return;
+  }
+  const rows = entries
+    .map((e) => {
+      const typeLabel = e.media === "tv" ? "Série" : "Filme";
+      const poster = e.poster_path
+        ? `<img src="${posterUrl(e.poster_path)}" alt="" loading="lazy" />`
+        : `<div class="poster-empty skeleton"></div>`;
+      return `<li class="refs-row" data-ref="${escapeHtml(e.key)}">
+        <div class="refs-poster">${poster}</div>
+        <div class="refs-info">
+          <span class="refs-title">${escapeHtml(e.title)}</span>
+          <span class="refs-meta tag">${escapeHtml(typeLabel)}</span>
+        </div>
+        <button type="button" class="btn ghost refs-remove" data-ref="${escapeHtml(e.key)}" aria-label="Remover ${escapeHtml(e.title)}">Remover</button>
+      </li>`;
+    })
+    .join("");
+  els.refsSheetBody.innerHTML = `
+    <p class="refs-lead">${entries.length === 1 ? "1 título" : `${entries.length} títulos`} usados para sugerir. Toque em Remover para tirar da lista.</p>
+    <ul class="refs-list">${rows}</ul>`;
+  els.refsSheetBody.querySelectorAll(".refs-remove").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.ref;
+      if (!key) return;
+      removeSelected(key);
+      refreshSelectionOnCards();
+      updateSelectionUI();
+      if (!state.selected.size) closeRefsSheet();
+      else paintRefsSheet();
+    });
+  });
 }
 
 async function askClearSelections() {
@@ -232,17 +311,18 @@ function syncCardSelection(card, key) {
   if (ribbon) ribbon.hidden = !on;
 }
 
-function applyCardSelection(card, key) {
-  toggleSelected(key);
+function applyCardSelection(card, key, meta = null) {
+  toggleSelected(key, meta);
   syncCardSelection(card, key);
   updateSelectionUI();
 }
 
-function wireMediaCard(card, selectionKey, onDetail) {
+function wireMediaCard(card, selectionKey, onDetail, itemMeta = null) {
   card.dataset.bound = "1";
   card.setAttribute("role", "button");
   card.setAttribute("tabindex", "0");
   card.setAttribute("aria-pressed", state.selected.has(selectionKey) ? "true" : "false");
+  const meta = () => itemMeta || metaForKey(selectionKey);
   const activate = (e) => {
     if (e.target.closest("[data-action='detail']")) {
       e.preventDefault();
@@ -250,16 +330,30 @@ function wireMediaCard(card, selectionKey, onDetail) {
       onDetail();
       return;
     }
-    applyCardSelection(card, selectionKey);
+    applyCardSelection(card, selectionKey, meta());
   };
   card.addEventListener("click", activate);
   card.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       if (e.target.closest("[data-action='detail']")) onDetail();
-      else applyCardSelection(card, selectionKey);
+      else applyCardSelection(card, selectionKey, meta());
     }
   });
+}
+
+function metaForKey(key) {
+  const ref = key?.match(/^tmdb:(tv|movie):(\d+)$/);
+  if (!ref) return null;
+  const card = document.querySelector(`.media-card[data-ref="${CSS.escape(key)}"]`);
+  if (!card) return { media: ref[1], title: "", poster_path: null };
+  const title = card.querySelector(".media-title")?.textContent || "";
+  const poster_path = card.dataset.poster || null;
+  return {
+    media: ref[1],
+    title,
+    poster_path,
+  };
 }
 
 function renderBrowseCard(item) {
@@ -269,6 +363,7 @@ function renderBrowseCard(item) {
   const card = document.createElement("article");
   card.className = `media-card${sel ? " is-selected" : ""}`;
   card.dataset.ref = item.refKey;
+  if (item.poster_path) card.dataset.poster = item.poster_path;
   card.innerHTML = `
     <div class="media-poster-wrap">
       <div class="media-poster">${cardPosterHtml(item.poster_path)}</div>
@@ -283,7 +378,12 @@ function renderBrowseCard(item) {
       </p>
       ${cardFooterHtml(sel)}
     </div>`;
-  wireMediaCard(card, item.refKey, () => openTmdbDetail(item.media, item.id, item.title, item.poster_path));
+  wireMediaCard(
+    card,
+    item.refKey,
+    () => openTmdbDetail(item.media, item.id, item.title, item.poster_path),
+    { title: item.title, poster_path: item.poster_path, media: item.media },
+  );
   return card;
 }
 
@@ -455,17 +555,24 @@ function youtubeEmbedSrc(key) {
   return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(key)}?${params}`;
 }
 
+function trailerEmbedSrc(trailer) {
+  if (trailer?.site === "vimeo") {
+    return `https://player.vimeo.com/video/${encodeURIComponent(trailer.key)}?title=0&byline=0&portrait=0`;
+  }
+  return youtubeEmbedSrc(trailer.key);
+}
+
 function sheetTrailersHtml(trailers) {
   if (!trailers?.length) return "";
   const btns = trailers
     .map(
-      (t, i) => `<button type="button" class="trailer-pick${i === 0 ? " is-active" : ""}" data-yt="${escapeHtml(t.key)}" data-idx="${i}">
+      (t, i) => `<button type="button" class="trailer-pick${i === 0 ? " is-active" : ""}" data-video-key="${escapeHtml(t.key)}" data-video-site="${escapeHtml(t.site || "youtube")}" data-idx="${i}">
         ▶ ${escapeHtml(t.name)}${t.lang ? ` <span class="lang">${escapeHtml(t.lang)}</span>` : ""}
       </button>`,
     )
     .join("");
   const first = trailers[0];
-  const embed = youtubeEmbedSrc(first.key);
+  const embed = trailerEmbedSrc(first);
   return `
     <section class="sheet-section sheet-section-trailers">
       <h3 class="sheet-section-title">Trailers e vídeos</h3>
@@ -529,8 +636,9 @@ function bindSheetMedia() {
       els.sheetBody.querySelectorAll(".trailer-pick").forEach((b) => b.classList.remove("is-active"));
       btn.classList.add("is-active");
       const frame = $("#sheetTrailerFrame", els.sheetBody);
-      const key = btn.dataset.yt;
-      if (frame && key) frame.src = youtubeEmbedSrc(key);
+      const key = btn.dataset.videoKey;
+      const site = btn.dataset.videoSite || "youtube";
+      if (frame && key) frame.src = trailerEmbedSrc({ key, site });
     });
   });
 
@@ -662,11 +770,24 @@ function setSuggestLoadingStage(message, stepIdx = 0) {
 }
 
 function hideSuggestLoading() {
-  if (els.suggestLoading) els.suggestLoading.hidden = true;
+  if (els.suggestLoading) {
+    els.suggestLoading.hidden = true;
+    els.suggestLoading.classList.remove("is-compact");
+  }
   els.suggestLoadingSteps?.querySelectorAll("li").forEach((li) => {
     li.classList.remove("is-active");
     li.classList.add("is-done");
   });
+}
+
+function appendSuggestCard(entry, index) {
+  if (els.sugList.querySelector(`[data-index="${index}"]`)) return;
+  const card = renderSuggestCard(entry, index);
+  const siblings = [...els.sugList.children];
+  const before = siblings.find((el) => Number(el.dataset.index) > index);
+  if (before) els.sugList.insertBefore(card, before);
+  else els.sugList.appendChild(card);
+  syncSuggestEmpty();
 }
 
 function renderAllSuggestions() {
@@ -676,6 +797,10 @@ function renderAllSuggestions() {
   els.sugList.appendChild(frag);
   setSuggestStatus(`${state.suggestRanked.length} indicações do Gemini`);
   syncSuggestEmpty();
+}
+
+function setSuggestLoadingCompact(on) {
+  els.suggestLoading?.classList.toggle("is-compact", on);
 }
 
 async function runSuggest() {
@@ -691,12 +816,28 @@ async function runSuggest() {
   }
   els.btnSuggest.disabled = true;
   els.sugList.innerHTML = "";
+  state.suggestRanked = [];
   setTab("suggest");
   setSuggestLoadingStage("Preparando…", 0);
+  setSuggestLoadingCompact(false);
+  let progressive = false;
   try {
-    await buildGeminiSuggestions((msg, step) => setSuggestLoadingStage(msg, step));
+    await buildGeminiSuggestions((msg, step, extra = {}) => {
+      setSuggestLoadingStage(msg, step);
+      if (extra.item) {
+        if (!progressive) {
+          progressive = true;
+          setSuggestLoadingCompact(true);
+        }
+        appendSuggestCard(extra.item, extra.index);
+        const t = extra.total || state.suggestRanked.length;
+        const d = extra.done ?? state.suggestRanked.length;
+        setSuggestStatus(`${state.suggestRanked.length} prontas · buscando ${d}/${t} no TMDB…`);
+      }
+    });
     hideSuggestLoading();
-    renderAllSuggestions();
+    if (!progressive) renderAllSuggestions();
+    else setSuggestStatus(`${state.suggestRanked.length} indicações do Gemini`);
   } catch (err) {
     hideSuggestLoading();
     setSuggestStatus(err.message, true);
@@ -723,7 +864,106 @@ function syncBrowseMode() {
   syncSearchClear(els.browseSearch, els.browseSearchClear);
 }
 
-function applyBrowseSearch() {
+let searchSuggestGen = 0;
+let searchSuggestTimer = null;
+let searchSuggestItems = [];
+let searchSuggestActive = -1;
+
+function hideSearchSuggest() {
+  if (!els.searchSuggest) return;
+  els.searchSuggest.hidden = true;
+  els.searchSuggest.innerHTML = "";
+  els.browseSearch?.setAttribute("aria-expanded", "false");
+  searchSuggestItems = [];
+  searchSuggestActive = -1;
+}
+
+function paintSearchSuggest(items) {
+  if (!els.searchSuggest) return;
+  searchSuggestItems = items;
+  if (!items.length) {
+    hideSearchSuggest();
+    return;
+  }
+  els.searchSuggest.innerHTML = items
+    .map((item, i) => {
+      const typeLabel = item.media === "tv" ? "Série" : "Filme";
+      const typeClass = item.media === "tv" ? "series" : "movie";
+      const thumb = item.poster_path
+        ? `<img src="${posterUrl(item.poster_path)}" alt="" width="34" height="51" loading="lazy" />`
+        : `<span class="search-suggest-ph" aria-hidden="true">${escapeHtml(typeLabel.slice(0, 1))}</span>`;
+      const year = item.year ? `<span class="search-suggest-year">${item.year}</span>` : "";
+      return `<li role="presentation">
+        <button type="button" class="search-suggest-item" role="option" id="searchSuggest-opt-${i}" data-idx="${i}">
+          <span class="search-suggest-thumb">${thumb}</span>
+          <span class="search-suggest-text">
+            <span class="search-suggest-title">${escapeHtml(item.title)}</span>
+            <span class="search-suggest-meta">
+              <span class="tag tag-${typeClass}">${typeLabel}</span>${year}
+            </span>
+          </span>
+        </button>
+      </li>`;
+    })
+    .join("");
+  els.searchSuggest.hidden = false;
+  els.browseSearch?.setAttribute("aria-expanded", "true");
+  searchSuggestActive = -1;
+  els.searchSuggest.querySelectorAll(".search-suggest-item").forEach((btn) => {
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", () => pickSearchSuggestion(Number(btn.dataset.idx)));
+  });
+}
+
+function setSearchSuggestActive(idx) {
+  if (!els.searchSuggest) return;
+  const max = searchSuggestItems.length - 1;
+  if (max < 0) return;
+  searchSuggestActive = Math.max(0, Math.min(idx, max));
+  els.searchSuggest.querySelectorAll(".search-suggest-item").forEach((btn, i) => {
+    const on = i === searchSuggestActive;
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  const activeBtn = els.searchSuggest.querySelector(`#searchSuggest-opt-${searchSuggestActive}`);
+  activeBtn?.scrollIntoView({ block: "nearest" });
+  els.browseSearch?.setAttribute("aria-activedescendant", activeBtn?.id || "");
+}
+
+function pickSearchSuggestion(idx) {
+  const item = searchSuggestItems[idx];
+  if (!item) return;
+  els.browseSearch.value = item.title;
+  syncSearchClear(els.browseSearch, els.browseSearchClear);
+  hideSearchSuggest();
+  applyBrowseSearch({ force: true });
+}
+
+async function refreshSearchSuggest() {
+  const typed = els.browseSearch?.value.trim() || "";
+  if (typed.length < 2 || !state.apiKey) {
+    hideSearchSuggest();
+    return;
+  }
+  const gen = (searchSuggestGen += 1);
+  try {
+    const items = await fetchSearchSuggestions(typed);
+    if (gen !== searchSuggestGen) return;
+    paintSearchSuggest(items);
+  } catch {
+    if (gen === searchSuggestGen) hideSearchSuggest();
+  }
+}
+
+function scheduleSearchSuggest() {
+  clearTimeout(searchSuggestTimer);
+  searchSuggestTimer = setTimeout(() => {
+    refreshSearchSuggest();
+  }, 280);
+}
+
+function applyBrowseSearch({ force = false } = {}) {
+  hideSearchSuggest();
   dismissKeyboard(els.browseSearch);
   const typed = els.browseSearch.value.trim();
   if (typed && typed.length < 2) {
@@ -731,7 +971,7 @@ function applyBrowseSearch() {
     return;
   }
   const q = typed;
-  if (q === state.browse.query) {
+  if (!force && q === state.browse.query) {
     syncBrowseMode();
     return;
   }
@@ -741,6 +981,7 @@ function applyBrowseSearch() {
 }
 
 function clearBrowseSearch() {
+  hideSearchSuggest();
   els.browseSearch.value = "";
   dismissKeyboard(els.browseSearch);
   if (!state.browse.query) {
@@ -761,6 +1002,7 @@ function wireFilters() {
     $$("#browseTypePills .filter-pill").forEach((p) => p.classList.toggle("is-active", p === btn));
     refreshExploreFilters();
     reloadExplore();
+    scheduleSearchSuggest();
   });
 
   els.browseGenre.addEventListener("change", () => {
@@ -779,6 +1021,31 @@ function wireFilters() {
   });
   els.browseSearch.addEventListener("input", () => {
     syncSearchClear(els.browseSearch, els.browseSearchClear);
+    const len = els.browseSearch.value.trim().length;
+    if (len < 2) hideSearchSuggest();
+    else scheduleSearchSuggest();
+  });
+  els.browseSearch.addEventListener("focus", () => {
+    const len = els.browseSearch.value.trim().length;
+    if (len >= 2 && state.apiKey) scheduleSearchSuggest();
+  });
+  els.browseSearch.addEventListener("blur", () => {
+    setTimeout(() => hideSearchSuggest(), 160);
+  });
+  els.browseSearch.addEventListener("keydown", (e) => {
+    if (!els.searchSuggest || els.searchSuggest.hidden) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSearchSuggestActive(searchSuggestActive + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSearchSuggestActive(searchSuggestActive <= 0 ? 0 : searchSuggestActive - 1);
+    } else if (e.key === "Enter" && searchSuggestActive >= 0) {
+      e.preventDefault();
+      pickSearchSuggestion(searchSuggestActive);
+    } else if (e.key === "Escape") {
+      hideSearchSuggest();
+    }
   });
   els.browseSearch.addEventListener("search", (e) => {
     e.preventDefault();
@@ -796,10 +1063,29 @@ function wireFilters() {
       state.tasteOpts.onlyMovies = true;
       state.tasteOpts.onlySeries = false;
       $('input[name="onlySeries"]', els.tasteOpts).checked = false;
+    } else if (t.name === "suggestCount") {
+      const n = Number(t.value);
+      state.tasteOpts.suggestCount = SUGGEST_COUNT_CHOICES.includes(n) ? n : 20;
     } else if (t.name in state.tasteOpts) {
       state.tasteOpts[t.name] = t.checked;
     }
+    saveTasteOpts();
   });
+}
+
+function syncTasteOptsUi() {
+  if (!els.tasteOpts) return;
+  const o = state.tasteOpts;
+  const prefer = $('input[name="preferRecent"]', els.tasteOpts);
+  const avoid = $('input[name="avoidBlockbuster"]', els.tasteOpts);
+  const onlySeries = $('input[name="onlySeries"]', els.tasteOpts);
+  const onlyMovies = $('input[name="onlyMovies"]', els.tasteOpts);
+  const countSel = $('select[name="suggestCount"]', els.tasteOpts);
+  if (prefer) prefer.checked = o.preferRecent;
+  if (avoid) avoid.checked = o.avoidBlockbuster;
+  if (onlySeries) onlySeries.checked = o.onlySeries;
+  if (onlyMovies) onlyMovies.checked = o.onlyMovies;
+  if (countSel) countSel.value = String(o.suggestCount || 20);
 }
 
 async function init() {
@@ -821,6 +1107,11 @@ async function init() {
   });
 
   els.btnClearSel?.addEventListener("click", () => askClearSelections());
+  els.btnViewSel?.addEventListener("click", () => openRefsSheet());
+  els.selChip?.addEventListener("click", () => openRefsSheet());
+  els.selBadge?.addEventListener("click", () => openRefsSheet());
+  els.refsSheetClose?.addEventListener("click", () => closeRefsSheet());
+  els.refsSheetBackdrop?.addEventListener("click", () => closeRefsSheet());
   els.confirmCancel?.addEventListener("click", () => closeConfirm(false));
   els.confirmBackdrop?.addEventListener("click", () => closeConfirm(false));
   els.confirmOk?.addEventListener("click", () => closeConfirm(true));
@@ -868,6 +1159,7 @@ async function init() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!els.confirmModal.hidden) closeConfirm(false);
+      else if (els.refsSheet && !els.refsSheet.hidden) closeRefsSheet();
       else closeSheet();
     }
   });
@@ -877,6 +1169,7 @@ async function init() {
   setupInfiniteScroll(els.exploreSentinel, () => appendExplore());
 
   wireFilters();
+  syncTasteOptsUi();
 
   updateSelectionUI();
   setTab(state.tab);

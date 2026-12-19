@@ -22,7 +22,7 @@
             <p class="app-bar-sub" id="appBarSub">Explorar catálogo</p>
           </div>
         </div>
-        <span class="sel-chip" id="selChip" hidden aria-live="polite">0</span>
+        <button type="button" class="sel-chip" id="selChip" hidden aria-live="polite" title="Ver referências marcadas">0</button>
       </div>
       <details class="settings-fold" id="settingsFold">
         <summary class="settings-fold-summary">Chaves de API</summary>
@@ -47,15 +47,33 @@
           </div>
           <div class="toolbar card-surface">
             <form class="search-bar" id="browseSearchForm" role="search">
-              <div class="search-field">
-                <span class="search-field-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                    <circle cx="11" cy="11" r="7" />
-                    <path d="M16.5 16.5 21 21" />
-                  </svg>
-                </span>
-                <input type="search" id="browseSearch" class="input search" name="q" placeholder="Filme, série, título…" aria-label="Buscar filme ou série" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-                <button type="button" class="search-clear" id="browseSearchClear" hidden aria-label="Limpar busca">×</button>
+              <div class="search-combobox">
+                <div class="search-field">
+                  <span class="search-field-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                      <circle cx="11" cy="11" r="7" />
+                      <path d="M16.5 16.5 21 21" />
+                    </svg>
+                  </span>
+                  <input
+                    type="search"
+                    id="browseSearch"
+                    class="input search"
+                    name="q"
+                    placeholder="Filme, série, título…"
+                    aria-label="Buscar filme ou série"
+                    aria-autocomplete="list"
+                    aria-controls="searchSuggest"
+                    aria-expanded="false"
+                    enterkeyhint="search"
+                    autocomplete="off"
+                    autocorrect="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                  />
+                  <button type="button" class="search-clear" id="browseSearchClear" hidden aria-label="Limpar busca">×</button>
+                </div>
+                <ul class="search-suggest" id="searchSuggest" role="listbox" hidden aria-label="Sugestões de busca"></ul>
               </div>
               <button type="submit" class="search-go" id="browseSearchGo" aria-label="Buscar">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
@@ -97,6 +115,15 @@
           <details class="taste-fold" id="tasteFold">
             <summary>Ajustar o gosto</summary>
             <div class="taste-panel" id="tasteOpts">
+              <label class="taste-count">
+                <span>Quantidade de sugestões</span>
+                <select name="suggestCount" class="input select taste-count-select" aria-label="Quantidade de sugestões">
+                  <option value="14">14</option>
+                  <option value="20" selected>20</option>
+                  <option value="28">28</option>
+                  <option value="36">36</option>
+                </select>
+              </label>
               <label class="check"><input type="checkbox" name="preferRecent" checked /> Recentes (~8 anos)</label>
               <label class="check"><input type="checkbox" name="avoidBlockbuster" checked /> Menos blockbuster</label>
               <label class="check"><input type="checkbox" name="onlySeries" /> Só séries</label>
@@ -126,8 +153,12 @@
 
       <footer class="dock">
         <div class="dock-sel" id="dockSel" hidden>
-          <span class="sel-badge" id="selBadge"></span>
+          <button type="button" class="sel-badge-btn" id="selBadge" aria-haspopup="dialog">
+            <span class="sel-badge" id="selBadgeText"></span>
+            <span class="sel-badge-hint">Ver lista</span>
+          </button>
           <div class="dock-sel-actions">
+            <button type="button" class="btn ghost" id="btnViewSel">Ver</button>
             <button type="button" class="btn btn-danger-soft" id="btnClearSel">Limpar</button>
             <button type="button" class="btn primary dock-cta" id="btnSuggest">Sugerir</button>
           </div>
@@ -145,6 +176,16 @@
       </footer>
     </div>
   </div>
+
+  <div id="refsSheetBackdrop" class="sheet-backdrop refs-backdrop" hidden aria-hidden="true"></div>
+  <aside id="refsSheet" class="sheet refs-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="refsSheetTitle">
+    <header class="sheet-head">
+      <span class="sheet-grab" aria-hidden="true"></span>
+      <h2 class="sheet-head-title" id="refsSheetTitle">Referências marcadas</h2>
+      <button type="button" class="sheet-close" id="refsSheetClose" aria-label="Fechar">×</button>
+    </header>
+    <div class="sheet-scroll refs-sheet-body" id="refsSheetBody"></div>
+  </aside>
 
   <div id="sheetBackdrop" class="sheet-backdrop" hidden aria-hidden="true"></div>
   <aside id="detailSheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
