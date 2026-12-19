@@ -167,6 +167,9 @@ export function applyRuntimeConfig() {
     state.geminiApiKey = String(cfg.geminiApiKey).trim();
     localStorage.setItem("gemini_api_key", state.geminiApiKey);
   }
+  if (cfg.geminiModel) {
+    state.geminiModel = String(cfg.geminiModel).trim();
+  }
 }
 
 export function applyKeyFromUrl() {

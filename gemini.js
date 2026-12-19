@@ -1,14 +1,19 @@
-const GEMINI_MODEL = "gemini-2.0-flash";
+/** Padrão atual na AI Studio; override com GEMINI_MODEL no Coolify. */
+function geminiModelId() {
+  const fromCfg = globalThis.__NUVIO_CONFIG__?.geminiModel;
+  const m = (fromCfg || "gemini-3.8-flash").trim();
+  return m || "gemini-3.8-flash";
+}
 
 function geminiEndpoint(apiKey) {
   const key = encodeURIComponent(apiKey);
-  const path = `/v1beta/models/${GEMINI_MODEL}:generateContent?key=${key}`;
+  const path = `/v1beta/models/${geminiModelId()}:generateContent?key=${key}`;
   return `${location.origin}/api/gemini${path}`;
 }
 
 function geminiDirectEndpoint(apiKey) {
   const key = encodeURIComponent(apiKey);
-  return `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${key}`;
+  return `https://generativelanguage.googleapis.com/v1beta/models/${geminiModelId()}:generateContent?key=${key}`;
 }
 
 export function sleep(ms) {

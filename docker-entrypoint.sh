@@ -4,6 +4,7 @@ set -e
 HTML=/usr/share/nginx/html
 KEY="${TMDB_API_KEY:-${IMDB_API_KEY:-}}"
 GEMINI_KEY="${GEMINI_API_KEY:-}"
+GEMINI_MODEL="${GEMINI_MODEL:-gemini-3.8-flash}"
 BUILD=$(cat /etc/nuvio-build-id 2>/dev/null | tr -d '\n' || echo "")
 case "$BUILD" in
   ""|dev|unknown) BUILD_SHORT=$(date -u +%Y%m%d%H%M%S) ;;
@@ -23,6 +24,9 @@ if [ -n "$GEMINI_KEY" ]; then
   if [ -n "$parts" ]; then parts="${parts}, "; fi
   parts="${parts}geminiApiKey: \"${gesc}\""
 fi
+model_esc=$(printf '%s' "$GEMINI_MODEL" | sed 's/\\/\\\\/g; s/"/\\"/g')
+if [ -n "$parts" ]; then parts="${parts}, "; fi
+parts="${parts}geminiModel: \"${model_esc}\""
 if [ -n "$parts" ]; then
   printf 'window.__NUVIO_CONFIG__ = { %s, build: "%s" };\n' "$parts" "$build_esc" >"$HTML/runtime-config.js"
 else

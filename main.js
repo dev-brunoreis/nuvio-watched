@@ -47,7 +47,7 @@ function syncTabHash(tab, replace = true) {
 
 const TAB_SUB = {
   explore: "Explorar catálogo TMDB",
-  suggest: "Sugestões com Gemini",
+  suggest: "Sugestões com Gemini 3",
 };
 
 function updateDockChrome(tab) {
